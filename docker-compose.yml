@@ -1,0 +1,74 @@
+x-app-env: &app-env
+  DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-django-insecure-docker-demo-key-change-in-prod}
+  DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
+  DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,0.0.0.0}
+  SQLITE_DB_PATH: /app/data/db.sqlite3
+  FIELD_ENCRYPTION_KEYS: ${FIELD_ENCRYPTION_KEYS:-}
+  CELERY_BROKER_URL: redis://redis:6379/0
+  CELERY_RESULT_BACKEND: redis://redis:6379/1
+  CELERY_TASK_ALWAYS_EAGER: "false"
+  TCP_PROBE_DEFAULT_TIMEOUT: ${TCP_PROBE_DEFAULT_TIMEOUT:-3.0}
+  TCP_PROBE_MAX_TIMEOUT: ${TCP_PROBE_MAX_TIMEOUT:-10.0}
+  PASSWORD_ROTATION_LENGTH: ${PASSWORD_ROTATION_LENGTH:-24}
+  SLOW_REQUEST_THRESHOLD_MS: ${SLOW_REQUEST_THRESHOLD_MS:-500.0}
+  TZ: Asia/Shanghai
+
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  web:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      <<: *app-env
+    volumes:
+      - sqlite_data:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  celery_worker:
+    build: .
+    restart: unless-stopped
+    command: ["celery", "-A", "config", "worker", "-l", "info", "--concurrency=2"]
+    environment:
+      <<: *app-env
+    volumes:
+      - sqlite_data:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+
+  celery_beat:
+    build: .
+    restart: unless-stopped
+    command: ["celery", "-A", "config", "beat", "-l", "info", "--schedule=/app/data/celerybeat-schedule"]
+    environment:
+      <<: *app-env
+    volumes:
+      - sqlite_data:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+
+volumes:
+  sqlite_data:

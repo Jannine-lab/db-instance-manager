@@ -1,0 +1,15 @@
+.git
+.gitignore
+.venv
+venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.coverage
+data/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+celerybeat-schedule*
+.env
+.DS_Store
