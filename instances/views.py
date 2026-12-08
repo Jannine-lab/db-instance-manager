@@ -1,4 +1,6 @@
+from django.conf import settings
 from django.db.models import Count
+from django.shortcuts import render
 from drf_spectacular.utils import extend_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -28,6 +30,19 @@ from .services import (
     probe_instance,
     rotate_instance_password,
 )
+
+
+def dashboard_view(request):
+    """Render the interactive visual management console."""
+    return render(
+        request,
+        "instances/dashboard.html",
+        {
+            "slow_request_threshold_ms": float(getattr(settings, "SLOW_REQUEST_THRESHOLD_MS", 500.0)),
+            "tcp_probe_default_timeout": float(getattr(settings, "TCP_PROBE_DEFAULT_TIMEOUT", 3.0)),
+            "tcp_probe_max_timeout": float(getattr(settings, "TCP_PROBE_MAX_TIMEOUT", 10.0)),
+        },
+    )
 
 
 class DepartmentViewSet(viewsets.ModelViewSet):

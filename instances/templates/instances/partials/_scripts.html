@@ -1,0 +1,1297 @@
+<script>
+(function () {
+  "use strict";
+
+  const SLOW_THRESHOLD_MS = parseFloat(document.body.dataset.slowThreshold || "500");
+  const DEFAULT_PROBE_TIMEOUT = parseFloat(document.body.dataset.probeTimeout || "3");
+
+  const state = {
+    activeTab: "overview",
+    departments: [],
+    clusters: [],
+    instances: [],
+    stats: [],
+    selectedStatDate: "",
+    filters: { search: "", department: "", cluster: "", engine: "", status: "" },
+    timings: [],
+    probingIds: new Set(),
+    rotatingIds: new Set(),
+    activeDrawerId: null,
+    drawerTriggerEl: null,
+    activeRotationInstanceId: null,
+    pendingDelete: null,
+  };
+
+  const ENGINE_LABELS = {
+    mysql: "MySQL",
+    postgresql: "PostgreSQL",
+    redis: "Redis",
+    mongodb: "MongoDB",
+    oracle: "Oracle",
+    other: "Other",
+  };
+
+  const ROLE_LABELS = {
+    primary: "主库",
+    replica: "从库",
+    standalone: "单节点",
+  };
+
+  const STATUS_META = {
+    active: { label: "运行中", badge: "badge--success", color: "var(--ui-success-dot)" },
+    maintenance: { label: "维护中", badge: "badge--warning", color: "var(--ui-warning-dot)" },
+    offline: { label: "已下线", badge: "badge--neutral", color: "var(--ui-neutral-dot)" },
+  };
+
+  const ENV_META = {
+    prod: { label: "生产", badge: "badge--danger" },
+    staging: { label: "预发", badge: "badge--warning" },
+    dev: { label: "开发", badge: "badge--accent" },
+  };
+
+  const CHART_COLORS = [
+    "var(--chart-c1)",
+    "var(--chart-c2)",
+    "var(--chart-c3)",
+    "var(--chart-c4)",
+    "var(--chart-c5)",
+    "var(--chart-c6)",
+  ];
+
+  // -------------------- Utilities --------------------
+  function esc(val) {
+    return String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function getCookie(name) {
+    const match = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
+    return match ? decodeURIComponent(match[1]) : "";
+  }
+
+  function formatDateTime(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return esc(iso);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function formatApiError(data, fallback) {
+    if (!data) return fallback;
+    if (typeof data === "string") return data;
+    if (data.detail) return String(data.detail);
+    if (typeof data === "object") {
+      const parts = [];
+      for (const [k, v] of Object.entries(data)) {
+        const msg = Array.isArray(v) ? v.join("；") : String(v);
+        parts.push(k === "non_field_errors" ? msg : `${k}: ${msg}`);
+      }
+      if (parts.length) return parts.join(" | ");
+    }
+    return fallback;
+  }
+
+  function showToast(title, message, type = "info") {
+    const stack = document.getElementById("toast-stack");
+    const el = document.createElement("div");
+    el.className = `toast toast--${type}`;
+    el.innerHTML = `
+      <div>
+        <div class="toast__title">${esc(title)}</div>
+        <div class="toast__msg">${esc(message)}</div>
+      </div>
+      <button type="button" class="btn btn--ghost btn--icon" style="width:24px;height:24px;min-height:24px;" aria-label="关闭通知">✕</button>
+    `;
+    const closeBtn = el.querySelector("button");
+    const dismiss = () => { if (el.parentNode) el.parentNode.removeChild(el); };
+    closeBtn.addEventListener("click", dismiss);
+    stack.appendChild(el);
+    window.setTimeout(dismiss, type === "error" ? 6500 : 4200);
+  }
+
+  // -------------------- API Client + Middleware Timing Telemetry --------------------
+  async function apiFetch(url, options = {}) {
+    const method = (options.method || "GET").toUpperCase();
+    const headers = Object.assign({ Accept: "application/json" }, options.headers || {});
+    if (options.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
+    if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+      const csrf = getCookie("csrftoken");
+      if (csrf) headers["X-CSRFToken"] = csrf;
+    }
+
+    const clientStart = performance.now();
+    const resp = await fetch(url, {
+      method,
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      credentials: "same-origin",
+    });
+    const clientMs = +(performance.now() - clientStart).toFixed(2);
+    const headerMsRaw = resp.headers.get("X-Request-Duration-Ms");
+    const durationMs = headerMsRaw !== null ? parseFloat(headerMsRaw) : clientMs;
+
+    recordTiming({
+      method,
+      path: url,
+      status: resp.status,
+      durationMs: Number.isFinite(durationMs) ? durationMs : clientMs,
+      fromHeader: headerMsRaw !== null,
+      slow: durationMs >= SLOW_THRESHOLD_MS,
+      at: new Date(),
+    });
+
+    if (resp.status === 204) return null;
+
+    let data = null;
+    const contentType = resp.headers.get("content-type") || "";
+    if (contentType.includes("application/json")) {
+      data = await resp.json();
+    } else {
+      data = await resp.text();
+    }
+
+    if (!resp.ok) {
+      const err = new Error(formatApiError(data, `请求失败 (HTTP ${resp.status})`));
+      err.status = resp.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+
+  async function fetchAllPages(baseUrl) {
+    const items = [];
+    let nextUrl = baseUrl;
+    let safety = 0;
+    while (nextUrl && safety < 25) {
+      safety += 1;
+      const data = await apiFetch(nextUrl);
+      if (Array.isArray(data)) {
+        return data;
+      }
+      if (data && Array.isArray(data.results)) {
+        items.push(...data.results);
+        if (data.next) {
+          const parsed = new URL(data.next, window.location.origin);
+          nextUrl = parsed.pathname + parsed.search;
+        } else {
+          nextUrl = null;
+        }
+      } else {
+        break;
+      }
+    }
+    return items;
+  }
+
+  function recordTiming(entry) {
+    state.timings.unshift(entry);
+    if (state.timings.length > 30) state.timings.pop();
+    renderTimingTelemetry();
+  }
+
+  function renderTimingTelemetry() {
+    const count = state.timings.length;
+    const latest = state.timings[0];
+    const headerEl = document.getElementById("header-latest-ms");
+    const pillEl = document.getElementById("btn-timing-drawer");
+
+    if (latest) {
+      headerEl.textContent = `${latest.durationMs.toFixed(2)} ms`;
+      pillEl.classList.toggle("timing-pill--slow", latest.slow);
+    }
+
+    const avg = count ? state.timings.reduce((s, x) => s + x.durationMs, 0) / count : null;
+    const max = count ? Math.max(...state.timings.map((x) => x.durationMs)) : null;
+
+    document.getElementById("kpi-avg-latency").textContent = avg !== null ? `${avg.toFixed(2)} ms` : "-- ms";
+    document.getElementById("kpi-latency-meta").textContent =
+      `基于 X-Request-Duration-Ms（最近 ${count} 次请求，峰值 ${max !== null ? max.toFixed(2) + " ms" : "--"}）`;
+
+    document.getElementById("timing-stat-count").textContent = String(count);
+    document.getElementById("timing-stat-avg").textContent = avg !== null ? `${avg.toFixed(2)} ms` : "--";
+    document.getElementById("timing-stat-max").textContent = max !== null ? `${max.toFixed(2)} ms` : "--";
+    document.getElementById("timing-threshold-label").textContent = `慢请求阈值 ${SLOW_THRESHOLD_MS} ms`;
+
+    if (state.activeDrawerId === "drawer-timing") {
+      renderTimingDrawerContent();
+    }
+  }
+
+  function renderTimingDrawerContent() {
+    const sparkEl = document.getElementById("timing-sparkline");
+    const listEl = document.getElementById("timing-history-list");
+
+    if (!state.timings.length) {
+      sparkEl.innerHTML = `<p class="card__subtitle">尚无请求记录。</p>`;
+      listEl.innerHTML = "";
+      return;
+    }
+
+    // Sparkline SVG (chronological left -> right)
+    const sample = state.timings.slice(0, 20).reverse();
+    const maxVal = Math.max(...sample.map((s) => s.durationMs), 10);
+    const width = 420;
+    const height = 84;
+    const padTop = 8;
+    const padBottom = 18;
+    const usableH = height - padTop - padBottom;
+    const gap = 4;
+    const barW = Math.max(8, (width - gap * (sample.length - 1)) / sample.length);
+
+    const bars = sample.map((item, idx) => {
+      const h = Math.max(4, (item.durationMs / maxVal) * usableH);
+      const x = idx * (barW + gap);
+      const y = padTop + (usableH - h);
+      const fill = item.slow ? "var(--ui-warning-dot)" : "var(--chart-c1)";
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="${fill}"><title>${esc(item.method)} ${esc(item.path)} → ${item.durationMs.toFixed(2)} ms (HTTP ${item.status})</title></rect>`;
+    }).join("");
+
+    sparkEl.innerHTML = `
+      <svg class="chart-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="最近 ${sample.length} 次 API 请求耗时柱状图">
+        <line x1="0" y1="${padTop + usableH}" x2="${width}" y2="${padTop + usableH}" stroke="var(--chart-grid)" stroke-width="1"/>
+        ${bars}
+        <text x="0" y="${height - 2}" fill="var(--ui-text-muted)" font-size="10">较早请求</text>
+        <text x="${width}" y="${height - 2}" text-anchor="end" fill="var(--ui-text-muted)" font-size="10">最新 · 峰值 ${maxVal.toFixed(1)} ms</text>
+      </svg>
+    `;
+
+    listEl.innerHTML = `
+      <div class="table-wrap" style="border:1px solid var(--ui-border-default);border-radius:var(--ui-radius-md);">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>接口</th>
+              <th>状态</th>
+              <th class="num-col">中间件耗时</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${state.timings.map((t) => {
+              const statusBadge = t.status >= 400 ? "badge--danger" : "badge--success";
+              return `
+                <tr>
+                  <td>
+                    <div class="cell-primary" style="font-size:12.5px;flex-wrap:nowrap;">
+                      <span class="engine-tag" style="flex-shrink:0;">${esc(t.method)}</span>
+                      <span class="mono" style="overflow-wrap:anywhere;word-break:break-word;">${esc(t.path)}</span>
+                    </div>
+                    <div class="cell-sub">${formatDateTime(t.at.toISOString())}</div>
+                  </td>
+                  <td><span class="badge ${statusBadge}">${t.status}</span></td>
+                  <td class="num-col mono" style="white-space:nowrap;">
+                    <strong>${t.durationMs.toFixed(2)} ms</strong>
+                    ${t.slow ? '<div class="cell-sub" style="color:var(--ui-warning-text);">慢请求</div>' : ""}
+                  </td>
+                </tr>
+              `;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  // -------------------- Data Loading --------------------
+  async function loadAllData() {
+    try {
+      const [departments, clusters, instances, stats] = await Promise.all([
+        fetchAllPages("/api/v1/departments/"),
+        fetchAllPages("/api/v1/clusters/"),
+        fetchAllPages("/api/v1/instances/"),
+        fetchAllPages("/api/v1/stats/daily/"),
+      ]);
+      state.departments = departments;
+      state.clusters = clusters;
+      state.instances = instances;
+      state.stats = stats;
+
+      syncStatDateOptions();
+      syncFilterOptions();
+      renderAll();
+    } catch (err) {
+      showToast("数据加载失败", err.message, "error");
+    }
+  }
+
+  function syncStatDateOptions() {
+    const dates = [...new Set(state.stats.map((s) => s.stat_date))].sort().reverse();
+    const select = document.getElementById("stats-date-select");
+    if (!state.selectedStatDate && dates.length) {
+      state.selectedStatDate = dates[0];
+    } else if (state.selectedStatDate && !dates.includes(state.selectedStatDate)) {
+      state.selectedStatDate = dates[0] || "";
+    }
+    select.innerHTML =
+      `<option value="">全部统计日期</option>` +
+      dates.map((d) => `<option value="${esc(d)}"${d === state.selectedStatDate ? " selected" : ""}>${esc(d)}</option>`).join("");
+  }
+
+  function syncFilterOptions() {
+    const deptFilter = document.getElementById("filter-dept");
+    const clusterFilter = document.getElementById("filter-cluster");
+    const instDept = document.getElementById("inst-dept");
+    const instCluster = document.getElementById("inst-cluster");
+
+    const deptOpts = state.departments.map((d) => `<option value="${d.id}">${esc(d.name)} (${esc(d.code)})</option>`).join("");
+    const clusterOpts = state.clusters.map((c) => `<option value="${c.id}">${esc(c.name)} [${esc(c.environment)}]</option>`).join("");
+
+    deptFilter.innerHTML = `<option value="">全部部门</option>${deptOpts}`;
+    deptFilter.value = state.filters.department;
+
+    clusterFilter.innerHTML = `<option value="">全部集群</option>${clusterOpts}`;
+    clusterFilter.value = state.filters.cluster;
+
+    instDept.innerHTML = state.departments.length
+      ? deptOpts
+      : `<option value="">请先创建部门</option>`;
+    instCluster.innerHTML = state.clusters.length
+      ? clusterOpts
+      : `<option value="">请先创建集群</option>`;
+  }
+
+  // -------------------- Rendering --------------------
+  function renderAll() {
+    document.getElementById("nav-instance-count").textContent = String(state.instances.length);
+    renderOverviewKpis();
+    renderDeptClusterChart();
+    renderEngineDonutAndStatus();
+    renderStatsTable();
+    renderInstancesTable();
+    renderTopologyTables();
+  }
+
+  function renderOverviewKpis() {
+    const total = state.instances.length;
+    const active = state.instances.filter((i) => i.status === "active").length;
+    const maint = state.instances.filter((i) => i.status === "maintenance").length;
+    const offline = state.instances.filter((i) => i.status === "offline").length;
+
+    document.getElementById("kpi-total-instances").textContent = String(total);
+    document.getElementById("kpi-active-badge").textContent = `运行中 ${active}`;
+    document.getElementById("kpi-status-breakdown").textContent = `维护中 ${maint} · 已下线 ${offline}`;
+
+    const probed = state.instances.filter((i) => i.last_probe_reachable !== null);
+    const reachable = probed.filter((i) => i.last_probe_reachable === true).length;
+    const unreachable = probed.length - reachable;
+    const unprobed = total - probed.length;
+
+    document.getElementById("kpi-tcp-reachable").textContent = `${reachable} / ${probed.length}`;
+    document.getElementById("kpi-probe-meta").textContent =
+      `已探测 ${probed.length} 台（不可达 ${unreachable}）· 未探测 ${unprobed} 台`;
+    const probeBadge = document.getElementById("kpi-probe-badge");
+    if (probed.length === 0) {
+      probeBadge.className = "badge badge--neutral";
+      probeBadge.textContent = "待探测";
+    } else if (unreachable === 0) {
+      probeBadge.className = "badge badge--success";
+      probeBadge.textContent = "已探测全部可达";
+    } else {
+      probeBadge.className = "badge badge--warning";
+      probeBadge.textContent = `${unreachable} 台不可达`;
+    }
+
+    document.getElementById("kpi-topology-ratio").textContent = `${state.departments.length} × ${state.clusters.length}`;
+    document.getElementById("kpi-topology-meta").textContent =
+      `${state.departments.length} 个部门 · ${state.clusters.length} 个集群`;
+  }
+
+  function getFilteredStats() {
+    if (!state.selectedStatDate) return state.stats;
+    return state.stats.filter((s) => s.stat_date === state.selectedStatDate);
+  }
+
+  function renderDeptClusterChart() {
+    const container = document.getElementById("chart-dept-cluster");
+    const subtitle = document.getElementById("chart-dept-cluster-sub");
+    const rows = getFilteredStats();
+
+    if (!rows.length) {
+      subtitle.textContent = "当前条件下暂无每日统计入库记录";
+      container.innerHTML = `
+        <div class="state-box">
+          <p class="state-box__title">暂无统计快照</p>
+          <p class="state-box__desc">点击右上角「立即收集统计」，立即按部门 × 集群聚合入库并绘制图表。</p>
+        </div>
+      `;
+      return;
+    }
+
+    // If "全部日期" is selected, aggregate by (department_name, cluster_name) using latest date per group
+    const effectiveDate = state.selectedStatDate || rows[0].stat_date;
+    const chartRows = state.selectedStatDate
+      ? rows
+      : rows.filter((r) => r.stat_date === effectiveDate);
+
+    subtitle.textContent = `快照日期：${effectiveDate} · 共 ${chartRows.length} 个部门 × 集群组合（展示总实例数与运行中数量）`;
+
+    const maxCount = Math.max(...chartRows.map((r) => r.instance_count), 1);
+    const rowH = 38;
+    const labelW = 196;
+    const valueW = 96;
+    const chartW = 620;
+    const plotW = chartW - labelW - valueW;
+    const svgH = Math.max(140, chartRows.length * rowH + 34);
+
+    // Axis ticks (clean integer ticks)
+    const tickStep = Math.max(1, Math.ceil(maxCount / 4));
+    const ticks = [];
+    for (let t = 0; t <= maxCount; t += tickStep) ticks.push(t);
+    if (ticks[ticks.length - 1] < maxCount) ticks.push(maxCount);
+
+    const gridSvg = ticks.map((t) => {
+      const x = labelW + (t / maxCount) * plotW;
+      return `
+        <line x1="${x.toFixed(1)}" y1="6" x2="${x.toFixed(1)}" y2="${svgH - 22}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "none" : "3 3"}" stroke-width="1"/>
+        <text x="${x.toFixed(1)}" y="${svgH - 6}" text-anchor="middle" fill="var(--ui-text-muted)" font-size="11">${t}</text>
+      `;
+    }).join("");
+
+    const barsSvg = chartRows.map((r, idx) => {
+      const y = 12 + idx * rowH;
+      const totalW = Math.max(6, (r.instance_count / maxCount) * plotW);
+      const activeW = r.active_count > 0 ? Math.max(6, (r.active_count / maxCount) * plotW) : 0;
+      const fullLabel = `${r.department_name} · ${r.cluster_name}`;
+      const shortLabel = fullLabel.length > 16 ? fullLabel.slice(0, 15) + "…" : fullLabel;
+
+      return `
+        <g>
+          <title>${esc(fullLabel)}：共 ${r.instance_count} 台（运行中 ${r.active_count} 台）</title>
+          <text x="${labelW - 12}" y="${y + 15}" text-anchor="end" fill="var(--ui-text-primary)" font-size="12.5" font-weight="550">${esc(shortLabel)}</text>
+          <rect x="${labelW}" y="${y + 3}" width="${totalW.toFixed(1)}" height="18" rx="5" fill="var(--ui-border-strong)" />
+          ${activeW > 0 ? `<rect x="${labelW}" y="${y + 3}" width="${activeW.toFixed(1)}" height="18" rx="5" fill="var(--chart-c1)" />` : ""}
+          <text x="${(labelW + totalW + 8).toFixed(1)}" y="${y + 16}" fill="var(--ui-text-secondary)" font-size="12" font-family="var(--ui-font-mono)">
+            ${r.instance_count} 台 (${r.active_count} 运行)
+          </text>
+        </g>
+      `;
+    }).join("");
+
+    container.innerHTML = `
+      <svg class="chart-svg" viewBox="0 0 ${chartW} ${svgH}" role="img" aria-label="部门与集群维度实例分布水平条形图，共 ${chartRows.length} 组">
+        ${gridSvg}
+        ${barsSvg}
+      </svg>
+    `;
+  }
+
+  function renderEngineDonutAndStatus() {
+    const donutContainer = document.getElementById("chart-engine-donut");
+    const total = state.instances.length;
+
+    if (!total) {
+      donutContainer.innerHTML = `<div class="state-box" style="grid-column:1/-1;">暂无实例数据</div>`;
+      document.getElementById("status-bar-total").textContent = "0 台";
+      document.getElementById("status-stacked-track").innerHTML = "";
+      document.getElementById("status-bar-labels").innerHTML = "";
+      return;
+    }
+
+    const engineCounts = {};
+    for (const inst of state.instances) {
+      engineCounts[inst.engine] = (engineCounts[inst.engine] || 0) + 1;
+    }
+    const entries = Object.entries(engineCounts).sort((a, b) => b[1] - a[1]);
+
+    const radius = 64;
+    const circumference = 2 * Math.PI * radius;
+    let offset = 0;
+
+    const segments = entries.map(([engine, count], idx) => {
+      const ratio = count / total;
+      const length = ratio * circumference;
+      const color = CHART_COLORS[idx % CHART_COLORS.length];
+      const seg = `
+        <circle
+          cx="90" cy="90" r="${radius}"
+          fill="none"
+          stroke="${color}"
+          stroke-width="22"
+          stroke-dasharray="${length.toFixed(2)} ${(circumference - length).toFixed(2)}"
+          stroke-dashoffset="${(-offset).toFixed(2)}"
+          transform="rotate(-90 90 90)"
+        >
+          <title>${esc(ENGINE_LABELS[engine] || engine)}：${count} 台 (${Math.round(ratio * 100)}%)</title>
+        </circle>
+      `;
+      offset += length;
+      return seg;
+    }).join("");
+
+    const legendHtml = entries.map(([engine, count], idx) => {
+      const pct = Math.round((count / total) * 100);
+      const color = CHART_COLORS[idx % CHART_COLORS.length];
+      return `
+        <li class="legend-item">
+          <span class="legend-item__left">
+            <span class="legend-swatch" style="background:${color};"></span>
+            <span>${esc(ENGINE_LABELS[engine] || engine)}</span>
+          </span>
+          <span class="mono tabular" style="color:var(--ui-text-secondary);">${count} 台 (${pct}%)</span>
+        </li>
+      `;
+    }).join("");
+
+    donutContainer.innerHTML = `
+      <svg width="176" height="176" viewBox="0 0 180 180" role="img" aria-label="数据库引擎分布环形图，总计 ${total} 台实例">
+        <circle cx="90" cy="90" r="${radius}" fill="none" stroke="var(--ui-surface-subtle)" stroke-width="22"/>
+        ${segments}
+        <text x="90" y="84" text-anchor="middle" fill="var(--ui-text-primary)" font-size="26" font-weight="700" font-family="var(--ui-font-sans)">${total}</text>
+        <text x="90" y="105" text-anchor="middle" fill="var(--ui-text-muted)" font-size="12">总实例数</text>
+      </svg>
+      <ul class="legend-list">${legendHtml}</ul>
+    `;
+
+    // Status stacked bar
+    const statuses = ["active", "maintenance", "offline"].map((key) => ({
+      key,
+      ...STATUS_META[key],
+      count: state.instances.filter((i) => i.status === key).length,
+    }));
+    document.getElementById("status-bar-total").textContent = `${total} 台`;
+    document.getElementById("status-stacked-track").innerHTML = statuses
+      .filter((s) => s.count > 0)
+      .map((s) => `<div class="stacked-seg" style="width:${(s.count / total * 100).toFixed(2)}%;background:${s.color};" title="${s.label}: ${s.count} 台"></div>`)
+      .join("");
+    document.getElementById("status-bar-labels").innerHTML = statuses
+      .map((s) => `
+        <span style="display:inline-flex;align-items:center;gap:5px;">
+          <span class="legend-swatch" style="background:${s.color};border-radius:50%;width:8px;height:8px;"></span>
+          ${s.label} <strong class="tabular">${s.count}</strong>
+        </span>
+      `).join("");
+  }
+
+  function renderStatsTable() {
+    const tbody = document.getElementById("stats-table-body");
+    const rows = getFilteredStats();
+    document.getElementById("stats-row-count").textContent = `${rows.length} 条记录`;
+
+    if (!rows.length) {
+      tbody.innerHTML = `<tr><td colspan="6" class="state-box">暂无统计入库记录，可点击上方「立即收集统计」生成。</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = rows.map((r) => `
+      <tr>
+        <td class="mono tabular">${esc(r.stat_date)}</td>
+        <td><strong>${esc(r.department_name)}</strong></td>
+        <td>${esc(r.cluster_name)}</td>
+        <td class="num-col mono"><strong>${r.instance_count}</strong></td>
+        <td class="num-col mono">${r.active_count}</td>
+        <td class="mono" style="font-size:12.5px;color:var(--ui-text-muted);">${formatDateTime(r.updated_at)}</td>
+      </tr>
+    `).join("");
+  }
+
+  function getFilteredInstances() {
+    const q = state.filters.search.trim().toLowerCase();
+    return state.instances.filter((inst) => {
+      if (state.filters.department && String(inst.department) !== state.filters.department) return false;
+      if (state.filters.cluster && String(inst.cluster) !== state.filters.cluster) return false;
+      if (state.filters.engine && inst.engine !== state.filters.engine) return false;
+      if (state.filters.status && inst.status !== state.filters.status) return false;
+      if (q) {
+        const hay = `${inst.name} ${inst.host} ${inst.port} ${inst.username} ${inst.department_name} ${inst.cluster_name}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderInstancesTable() {
+    const tbody = document.getElementById("instances-table-body");
+    const filtered = getFilteredInstances();
+    const hasFilter = Object.values(state.filters).some(Boolean);
+
+    document.getElementById("btn-clear-filters").hidden = !hasFilter;
+    document.getElementById("instances-filter-summary").textContent =
+      hasFilter ? `匹配 ${filtered.length} / ${state.instances.length} 台` : `共 ${state.instances.length} 台`;
+
+    if (!state.instances.length) {
+      tbody.innerHTML = `
+        <tr><td colspan="7" class="state-box">
+          <p class="state-box__title">尚未添加任何数据库实例</p>
+          <p class="state-box__desc">点击右上角「+ 新增实例」录入第一台数据库实例。</p>
+        </td></tr>`;
+      return;
+    }
+
+    if (!filtered.length) {
+      tbody.innerHTML = `
+        <tr><td colspan="7" class="state-box">
+          <p class="state-box__title">没有符合筛选条件的数据库实例</p>
+          <p class="state-box__desc">请尝试放宽关键词或点击「清除筛选」。</p>
+        </td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = filtered.map((inst) => {
+      const statusInfo = STATUS_META[inst.status] || { label: inst.status, badge: "badge--neutral" };
+      const isProbing = state.probingIds.has(inst.id);
+      const isRotating = state.rotatingIds.has(inst.id);
+
+      let probeHtml = `<span class="badge badge--neutral"><span class="badge__dot"></span>未探测</span>`;
+      if (inst.last_probe_reachable === true) {
+        probeHtml = `
+          <div><span class="badge badge--success"><span class="badge__dot"></span>可达 · ${Number(inst.last_probe_latency_ms || 0).toFixed(2)} ms</span></div>
+          <div class="cell-sub mono">${formatDateTime(inst.last_probed_at)}</div>
+        `;
+      } else if (inst.last_probe_reachable === false) {
+        probeHtml = `
+          <div><span class="badge badge--danger"><span class="badge__dot"></span>不可达</span></div>
+          <div class="cell-sub mono">${formatDateTime(inst.last_probed_at)}</div>
+        `;
+      }
+
+      return `
+        <tr>
+          <td>
+            <div class="cell-primary">
+              <span class="cell-name">${esc(inst.name)}</span>
+              <span class="engine-tag">${esc(ENGINE_LABELS[inst.engine] || inst.engine)}</span>
+            </div>
+            <div class="cell-sub cell-sub--clamp" title="${esc(ROLE_LABELS[inst.role] || inst.role)}${inst.description ? " · " + esc(inst.description) : ""}">${esc(ROLE_LABELS[inst.role] || inst.role)}${inst.description ? " · " + esc(inst.description) : ""}</div>
+          </td>
+          <td style="white-space:nowrap;">
+            <div class="mono" style="font-weight:550;">${esc(inst.host)}:${inst.port}</div>
+            <div class="cell-sub mono">${esc(inst.username)}</div>
+          </td>
+          <td style="white-space:nowrap;">
+            <div><strong>${esc(inst.department_name)}</strong></div>
+            <div class="cell-sub">${esc(inst.cluster_name)}</div>
+          </td>
+          <td>
+            <span class="badge ${statusInfo.badge}"><span class="badge__dot"></span>${statusInfo.label}</span>
+          </td>
+          <td style="white-space:nowrap;">${probeHtml}</td>
+          <td style="white-space:nowrap;">
+            <div><span class="badge badge--accent">已加密</span></div>
+            <div class="cell-sub mono">${inst.password_rotated_at ? formatDateTime(inst.password_rotated_at).slice(5, 16) : "待轮换"}</div>
+          </td>
+          <td>
+            <div class="row-actions">
+              <button type="button" class="btn btn--sm" data-action="probe" data-id="${inst.id}" ${isProbing ? "disabled" : ""}>
+                ${isProbing ? '<span class="spinner" aria-hidden="true"></span>探测中' : "探测"}
+              </button>
+              <button type="button" class="btn btn--sm" data-action="rotate" data-id="${inst.id}" ${isRotating ? "disabled" : ""}>
+                ${isRotating ? '<span class="spinner" aria-hidden="true"></span>轮换中' : "轮换"}
+              </button>
+              <button type="button" class="btn btn--sm btn--ghost" data-action="logs" data-id="${inst.id}">日志</button>
+              <button type="button" class="btn btn--sm btn--ghost" data-action="edit-instance" data-id="${inst.id}">编辑</button>
+              <button type="button" class="btn btn--sm btn--ghost" style="color:var(--ui-danger-text);" data-action="delete-instance" data-id="${inst.id}">删除</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join("");
+  }
+
+  function renderTopologyTables() {
+    document.getElementById("dept-count-sub").textContent = `${state.departments.length} 个部门`;
+    document.getElementById("cluster-count-sub").textContent = `${state.clusters.length} 个集群`;
+
+    const deptTbody = document.getElementById("departments-table-body");
+    if (!state.departments.length) {
+      deptTbody.innerHTML = `<tr><td colspan="4" class="state-box">暂无部门，点击右上角新增。</td></tr>`;
+    } else {
+      deptTbody.innerHTML = state.departments.map((d) => `
+        <tr>
+          <td>
+            <div class="cell-primary">${esc(d.name)}</div>
+            <div class="cell-sub mono">${esc(d.code)}${d.description ? " · " + esc(d.description) : ""}</div>
+          </td>
+          <td>${esc(d.owner || "—")}</td>
+          <td class="num-col"><span class="badge ${d.instance_count > 0 ? "badge--accent" : "badge--neutral"} tabular">${d.instance_count}</span></td>
+          <td>
+            <div class="row-actions">
+              <button type="button" class="btn btn--sm btn--ghost" data-action="edit-dept" data-id="${d.id}">编辑</button>
+              <button type="button" class="btn btn--sm btn--ghost" style="color:var(--ui-danger-text);" data-action="delete-dept" data-id="${d.id}">删除</button>
+            </div>
+          </td>
+        </tr>
+      `).join("");
+    }
+
+    const clusterTbody = document.getElementById("clusters-table-body");
+    if (!state.clusters.length) {
+      clusterTbody.innerHTML = `<tr><td colspan="4" class="state-box">暂无集群，点击右上角新增。</td></tr>`;
+    } else {
+      clusterTbody.innerHTML = state.clusters.map((c) => {
+        const envInfo = ENV_META[c.environment] || { label: c.environment, badge: "badge--neutral" };
+        return `
+          <tr>
+            <td>
+              <div class="cell-primary">${esc(c.name)}</div>
+              <div class="cell-sub mono">${esc(c.code)}${c.description ? " · " + esc(c.description) : ""}</div>
+            </td>
+            <td>
+              <span class="badge ${envInfo.badge}">${envInfo.label}</span>
+              <div class="cell-sub">${esc(c.region || "—")}</div>
+            </td>
+            <td class="num-col"><span class="badge ${c.instance_count > 0 ? "badge--accent" : "badge--neutral"} tabular">${c.instance_count}</span></td>
+            <td>
+              <div class="row-actions">
+                <button type="button" class="btn btn--sm btn--ghost" data-action="edit-cluster" data-id="${c.id}">编辑</button>
+                <button type="button" class="btn btn--sm btn--ghost" style="color:var(--ui-danger-text);" data-action="delete-cluster" data-id="${c.id}">删除</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+  }
+
+  // -------------------- Actions: Probe, Rotate, Collect Stats --------------------
+  async function handleProbeInstance(instanceId) {
+    state.probingIds.add(instanceId);
+    renderInstancesTable();
+    try {
+      const res = await apiFetch(`/api/v1/instances/${instanceId}/probe/`, {
+        method: "POST",
+        body: { timeout: DEFAULT_PROBE_TIMEOUT },
+      });
+      const idx = state.instances.findIndex((i) => i.id === instanceId);
+      if (idx !== -1) {
+        state.instances[idx] = Object.assign({}, state.instances[idx], {
+          last_probe_reachable: res.reachable,
+          last_probe_latency_ms: res.latency_ms,
+          last_probed_at: res.probed_at,
+        });
+      }
+      if (res.reachable) {
+        showToast("TCP 端口可达", `${res.instance_name} (${res.host}:${res.port}) 连接成功，延迟 ${res.latency_ms} ms`, "success");
+      } else {
+        showToast("TCP 端口不可达", `${res.instance_name} (${res.host}:${res.port})：${res.error || "连接失败"}`, "warning");
+      }
+    } catch (err) {
+      showToast("探测请求失败", err.message, "error");
+    } finally {
+      state.probingIds.delete(instanceId);
+      renderOverviewKpis();
+      renderInstancesTable();
+    }
+  }
+
+  async function handleRotatePassword(instanceId) {
+    state.rotatingIds.add(instanceId);
+    renderInstancesTable();
+    try {
+      const log = await apiFetch(`/api/v1/instances/${instanceId}/rotate-password/`, {
+        method: "POST",
+        body: {},
+      });
+      const idx = state.instances.findIndex((i) => i.id === instanceId);
+      if (idx !== -1) {
+        state.instances[idx] = Object.assign({}, state.instances[idx], {
+          password_rotated_at: log.rotated_at,
+        });
+      }
+      showToast("密码轮换完成", `已为 ${log.instance_name} 生成新强随机密码并通过 Fernet 加密记录。`, "success");
+      if (state.activeDrawerId === "drawer-rotation-logs" && state.activeRotationInstanceId === instanceId) {
+        await loadRotationLogs(instanceId);
+      }
+    } catch (err) {
+      showToast("密码轮换失败", err.message, "error");
+    } finally {
+      state.rotatingIds.delete(instanceId);
+      renderInstancesTable();
+    }
+  }
+
+  async function handleCollectDailyStats() {
+    const btn = document.getElementById("btn-collect-stats");
+    const orig = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner" aria-hidden="true"></span>收集中…`;
+    try {
+      const summary = await apiFetch("/api/v1/stats/daily/collect/", { method: "POST", body: {} });
+      state.stats = await fetchAllPages("/api/v1/stats/daily/");
+      state.selectedStatDate = summary.stat_date;
+      syncStatDateOptions();
+      renderDeptClusterChart();
+      renderStatsTable();
+      showToast(
+        "每日统计已入库",
+        `统计日期 ${summary.stat_date}：共写入 ${summary.groups_recorded} 组（总计 ${summary.total_instances} 台实例），严格幂等。`,
+        "success"
+      );
+    } catch (err) {
+      showToast("统计收集失败", err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = orig;
+    }
+  }
+
+  // -------------------- Drawers --------------------
+  function openDrawer(drawerId, triggerEl) {
+    closeActiveDrawer(false);
+    state.activeDrawerId = drawerId;
+    state.drawerTriggerEl = triggerEl || document.activeElement;
+    document.getElementById("drawer-backdrop").setAttribute("data-open", "true");
+    const drawer = document.getElementById(drawerId);
+    drawer.inert = false;
+    drawer.setAttribute("aria-hidden", "false");
+    drawer.setAttribute("data-open", "true");
+    const closeBtn = drawer.querySelector("[data-close-drawer]");
+    if (closeBtn) closeBtn.focus();
+  }
+
+  function closeActiveDrawer(restoreFocus = true) {
+    if (!state.activeDrawerId) return;
+    document.getElementById("drawer-backdrop").setAttribute("data-open", "false");
+    const drawer = document.getElementById(state.activeDrawerId);
+    if (drawer) {
+      drawer.setAttribute("data-open", "false");
+      drawer.setAttribute("aria-hidden", "true");
+      drawer.inert = true;
+    }
+    state.activeDrawerId = null;
+    if (restoreFocus && state.drawerTriggerEl && typeof state.drawerTriggerEl.focus === "function") {
+      state.drawerTriggerEl.focus();
+    }
+    state.drawerTriggerEl = null;
+  }
+
+  async function openRotationLogsDrawer(instanceId, triggerEl) {
+    const inst = state.instances.find((i) => i.id === instanceId);
+    state.activeRotationInstanceId = instanceId;
+    document.getElementById("drawer-rotation-title").textContent = `密码轮换审计 · ${inst ? inst.name : "#" + instanceId}`;
+    document.getElementById("drawer-rotation-sub").textContent = inst
+      ? `${inst.host}:${inst.port} · 账号 ${inst.username}（仅展示加密状态，绝不回显明文）`
+      : "仅展示加密归档状态，绝不回显明文";
+    openDrawer("drawer-rotation-logs", triggerEl);
+    await loadRotationLogs(instanceId);
+  }
+
+  async function loadRotationLogs(instanceId) {
+    const container = document.getElementById("rotation-logs-container");
+    container.innerHTML = `<div class="state-box">正在加载审计记录…</div>`;
+    try {
+      const logs = await fetchAllPages(`/api/v1/instances/${instanceId}/rotation-logs/`);
+      if (!logs.length) {
+        container.innerHTML = `
+          <div class="state-box">
+            <p class="state-box__title">暂无轮换记录</p>
+            <p class="state-box__desc">系统每隔 12 小时自动轮换一次，也可点击上方「立即手动轮换」进行验证。</p>
+          </div>
+        `;
+        return;
+      }
+      container.innerHTML = logs.map((log) => {
+        const ok = log.status === "success";
+        return `
+          <div class="card" style="padding:14px;margin-bottom:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+              <span class="badge ${ok ? "badge--success" : "badge--danger"}">
+                <span class="badge__dot"></span>${ok ? "轮换成功" : "轮换失败"}
+              </span>
+              <span class="mono" style="font-size:12px;color:var(--ui-text-muted);">${formatDateTime(log.rotated_at)}</span>
+            </div>
+            <div style="font-size:13px;color:var(--ui-text-secondary);display:flex;flex-wrap:wrap;gap:10px;">
+              <span>账号：<strong class="mono">${esc(log.username)}</strong></span>
+              <span>方式：<strong>${log.trigger_source === "scheduled" ? "Celery 定时任务" : "手动触发"}</strong></span>
+              <span>存储：<strong>${log.has_encrypted_password ? "Fernet 密文已归档" : "无"}</strong></span>
+            </div>
+            ${log.error_message ? `<div class="form-error" style="margin:8px 0 0;">${esc(log.error_message)}</div>` : ""}
+          </div>
+        `;
+      }).join("");
+    } catch (err) {
+      container.innerHTML = `<div class="form-error">${esc(err.message)}</div>`;
+    }
+  }
+
+  // -------------------- Modals: Instance / Dept / Cluster / Delete --------------------
+  function openInstanceModal(instance = null) {
+    const modal = document.getElementById("modal-instance");
+    const form = document.getElementById("form-instance");
+    const errBox = document.getElementById("form-instance-error");
+    errBox.hidden = true;
+    form.reset();
+
+    if (!state.departments.length || !state.clusters.length) {
+      showToast("缺少前置维度", "请先在「部门与集群」页面创建至少一个部门和一个集群。", "warning");
+      return;
+    }
+
+    syncFilterOptions();
+    if (instance) {
+      document.getElementById("modal-instance-title").textContent = `编辑数据库实例 · ${instance.name}`;
+      document.getElementById("inst-password-label").textContent = "重置密码（留空则保持当前加密密码不变）";
+      form.elements.id.value = instance.id;
+      form.elements.name.value = instance.name;
+      form.elements.engine.value = instance.engine;
+      form.elements.role.value = instance.role;
+      form.elements.host.value = instance.host;
+      form.elements.port.value = instance.port;
+      form.elements.department.value = String(instance.department);
+      form.elements.cluster.value = String(instance.cluster);
+      form.elements.status.value = instance.status;
+      form.elements.username.value = instance.username;
+      form.elements.description.value = instance.description || "";
+    } else {
+      document.getElementById("modal-instance-title").textContent = "新增数据库实例";
+      document.getElementById("inst-password-label").textContent = "初始密码 *";
+      form.elements.id.value = "";
+      form.elements.port.value = "3306";
+    }
+    modal.showModal();
+  }
+
+  function openDeptModal(dept = null) {
+    const modal = document.getElementById("modal-department");
+    const form = document.getElementById("form-department");
+    document.getElementById("form-dept-error").hidden = true;
+    form.reset();
+    if (dept) {
+      document.getElementById("modal-dept-title").textContent = `编辑部门 · ${dept.name}`;
+      form.elements.id.value = dept.id;
+      form.elements.name.value = dept.name;
+      form.elements.code.value = dept.code;
+      form.elements.owner.value = dept.owner || "";
+      form.elements.description.value = dept.description || "";
+    } else {
+      document.getElementById("modal-dept-title").textContent = "新增部门";
+      form.elements.id.value = "";
+    }
+    modal.showModal();
+  }
+
+  function openClusterModal(cluster = null) {
+    const modal = document.getElementById("modal-cluster");
+    const form = document.getElementById("form-cluster");
+    document.getElementById("form-cluster-error").hidden = true;
+    form.reset();
+    if (cluster) {
+      document.getElementById("modal-cluster-title").textContent = `编辑集群 · ${cluster.name}`;
+      form.elements.id.value = cluster.id;
+      form.elements.name.value = cluster.name;
+      form.elements.code.value = cluster.code;
+      form.elements.environment.value = cluster.environment;
+      form.elements.region.value = cluster.region || "";
+      form.elements.description.value = cluster.description || "";
+    } else {
+      document.getElementById("modal-cluster-title").textContent = "新增集群";
+      form.elements.id.value = "";
+    }
+    modal.showModal();
+  }
+
+  function openDeleteConfirm(type, item) {
+    state.pendingDelete = { type, id: item.id, name: item.name };
+    const modal = document.getElementById("modal-confirm-delete");
+    document.getElementById("confirm-delete-error").hidden = true;
+    const labels = { instance: "数据库实例", department: "部门", cluster: "集群" };
+    const extra = type === "instance"
+      ? "删除后该实例的加密凭据与密码轮换审计记录将一并移除，无法撤销。"
+      : "若该资源下仍存在关联的数据库实例，后端 PROTECT 约束将拦截删除并返回 409 Conflict。";
+    document.getElementById("confirm-delete-title").textContent = `删除${labels[type]}`;
+    document.getElementById("confirm-delete-message").innerHTML =
+      `确定要删除${labels[type]} <strong>${esc(item.name)}</strong> 吗？<br><span style="color:var(--ui-text-secondary);font-size:13px;">${extra}</span>`;
+    modal.showModal();
+  }
+
+  // -------------------- Tab & Theme Switching --------------------
+  function switchTab(tabName) {
+    state.activeTab = tabName;
+    document.querySelectorAll(".tab").forEach((btn) => {
+      const selected = btn.dataset.tab === tabName;
+      btn.setAttribute("aria-selected", String(selected));
+    });
+    document.querySelectorAll(".view-panel").forEach((panel) => {
+      panel.hidden = panel.id !== `panel-${tabName}`;
+    });
+    if (window.location.hash !== `#${tabName}`) {
+      history.replaceState(null, "", `#${tabName}`);
+    }
+  }
+
+  function updateThemeIcon() {
+    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    const icon = document.getElementById("icon-theme");
+    icon.innerHTML = isDark
+      ? `<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>`
+      : `<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>`;
+  }
+
+  // -------------------- Event Listeners --------------------
+  function bindEvents() {
+    // Tabs + keyboard navigation
+    const tabs = Array.from(document.querySelectorAll(".tab"));
+    tabs.forEach((btn, idx) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+      btn.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+          e.preventDefault();
+          const next = tabs[(idx + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+          next.focus();
+          switchTab(next.dataset.tab);
+        }
+      });
+    });
+
+    // Theme toggle
+    updateThemeIcon();
+    document.getElementById("btn-theme-toggle").addEventListener("click", () => {
+      const cur = document.documentElement.getAttribute("data-theme");
+      const next = cur === "dark" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", next);
+      localStorage.setItem("dbim-theme", next);
+      updateThemeIcon();
+    });
+
+    // Timing drawer
+    document.getElementById("btn-timing-drawer").addEventListener("click", (e) => {
+      openDrawer("drawer-timing", e.currentTarget);
+      renderTimingDrawerContent();
+    });
+
+    // Close drawers
+    document.getElementById("drawer-backdrop").addEventListener("click", () => closeActiveDrawer(true));
+    document.querySelectorAll("[data-close-drawer]").forEach((btn) =>
+      btn.addEventListener("click", () => closeActiveDrawer(true))
+    );
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && state.activeDrawerId) {
+        closeActiveDrawer(true);
+      }
+    });
+
+    // Close modals
+    document.querySelectorAll("[data-close-modal]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const dlg = btn.closest("dialog");
+        if (dlg && dlg.open) dlg.close();
+      })
+    );
+
+    // Overview controls
+    document.getElementById("stats-date-select").addEventListener("change", (e) => {
+      state.selectedStatDate = e.target.value;
+      renderDeptClusterChart();
+      renderStatsTable();
+    });
+    document.getElementById("btn-collect-stats").addEventListener("click", handleCollectDailyStats);
+    document.getElementById("btn-refresh-all").addEventListener("click", async () => {
+      await loadAllData();
+      showToast("数据已刷新", "已同步最新数据库实例、拓扑与统计数据。", "success");
+    });
+
+    // Filters
+    const bindFilter = (id, key) => {
+      document.getElementById(id).addEventListener("input", (e) => {
+        state.filters[key] = e.target.value;
+        renderInstancesTable();
+      });
+      document.getElementById(id).addEventListener("change", (e) => {
+        state.filters[key] = e.target.value;
+        renderInstancesTable();
+      });
+    };
+    bindFilter("filter-search", "search");
+    bindFilter("filter-dept", "department");
+    bindFilter("filter-cluster", "cluster");
+    bindFilter("filter-engine", "engine");
+    bindFilter("filter-status", "status");
+    document.getElementById("btn-clear-filters").addEventListener("click", () => {
+      state.filters = { search: "", department: "", cluster: "", engine: "", status: "" };
+      document.getElementById("filter-search").value = "";
+      document.getElementById("filter-dept").value = "";
+      document.getElementById("filter-cluster").value = "";
+      document.getElementById("filter-engine").value = "";
+      document.getElementById("filter-status").value = "";
+      renderInstancesTable();
+    });
+
+    // New buttons
+    document.getElementById("btn-new-instance").addEventListener("click", () => openInstanceModal(null));
+    document.getElementById("btn-new-dept").addEventListener("click", () => openDeptModal(null));
+    document.getElementById("btn-new-cluster").addEventListener("click", () => openClusterModal(null));
+
+    // Drawer rotate now button
+    document.getElementById("btn-drawer-rotate-now").addEventListener("click", () => {
+      if (state.activeRotationInstanceId) {
+        handleRotatePassword(state.activeRotationInstanceId);
+      }
+    });
+
+    // Delegated table row actions
+    document.getElementById("main-content").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-action]");
+      if (!btn) return;
+      const action = btn.dataset.action;
+      const id = Number(btn.dataset.id);
+
+      if (action === "probe") handleProbeInstance(id);
+      else if (action === "rotate") handleRotatePassword(id);
+      else if (action === "logs") openRotationLogsDrawer(id, btn);
+      else if (action === "edit-instance") openInstanceModal(state.instances.find((i) => i.id === id));
+      else if (action === "delete-instance") openDeleteConfirm("instance", state.instances.find((i) => i.id === id));
+      else if (action === "edit-dept") openDeptModal(state.departments.find((d) => d.id === id));
+      else if (action === "delete-dept") openDeleteConfirm("department", state.departments.find((d) => d.id === id));
+      else if (action === "edit-cluster") openClusterModal(state.clusters.find((c) => c.id === id));
+      else if (action === "delete-cluster") openDeleteConfirm("cluster", state.clusters.find((c) => c.id === id));
+    });
+
+    // Form submit: Instance
+    document.getElementById("form-instance").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const form = e.currentTarget;
+      const errBox = document.getElementById("form-instance-error");
+      const saveBtn = document.getElementById("btn-save-instance");
+      errBox.hidden = true;
+
+      const id = form.elements.id.value;
+      const payload = {
+        name: form.elements.name.value.trim(),
+        engine: form.elements.engine.value,
+        role: form.elements.role.value,
+        host: form.elements.host.value.trim(),
+        port: Number(form.elements.port.value),
+        department: Number(form.elements.department.value),
+        cluster: Number(form.elements.cluster.value),
+        status: form.elements.status.value,
+        username: form.elements.username.value.trim(),
+        description: form.elements.description.value.trim(),
+      };
+      if (form.elements.password.value) {
+        payload.password = form.elements.password.value;
+      }
+
+      saveBtn.disabled = true;
+      try {
+        if (id) {
+          await apiFetch(`/api/v1/instances/${id}/`, { method: "PATCH", body: payload });
+          showToast("实例已更新", `数据库实例 ${payload.name} 保存成功。`, "success");
+        } else {
+          await apiFetch("/api/v1/instances/", { method: "POST", body: payload });
+          showToast("实例已创建", `数据库实例 ${payload.name} 已加密落库。`, "success");
+        }
+        document.getElementById("modal-instance").close();
+        await loadAllData();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.hidden = false;
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+
+    // Form submit: Department
+    document.getElementById("form-department").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const form = e.currentTarget;
+      const errBox = document.getElementById("form-dept-error");
+      const saveBtn = document.getElementById("btn-save-dept");
+      errBox.hidden = true;
+
+      const id = form.elements.id.value;
+      const payload = {
+        name: form.elements.name.value.trim(),
+        code: form.elements.code.value.trim(),
+        owner: form.elements.owner.value.trim(),
+        description: form.elements.description.value.trim(),
+      };
+
+      saveBtn.disabled = true;
+      try {
+        if (id) {
+          await apiFetch(`/api/v1/departments/${id}/`, { method: "PATCH", body: payload });
+          showToast("部门已更新", `部门 ${payload.name} 保存成功。`, "success");
+        } else {
+          await apiFetch("/api/v1/departments/", { method: "POST", body: payload });
+          showToast("部门已创建", `部门 ${payload.name} 创建成功。`, "success");
+        }
+        document.getElementById("modal-department").close();
+        await loadAllData();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.hidden = false;
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+
+    // Form submit: Cluster
+    document.getElementById("form-cluster").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const form = e.currentTarget;
+      const errBox = document.getElementById("form-cluster-error");
+      const saveBtn = document.getElementById("btn-save-cluster");
+      errBox.hidden = true;
+
+      const id = form.elements.id.value;
+      const payload = {
+        name: form.elements.name.value.trim(),
+        code: form.elements.code.value.trim(),
+        environment: form.elements.environment.value,
+        region: form.elements.region.value.trim(),
+        description: form.elements.description.value.trim(),
+      };
+
+      saveBtn.disabled = true;
+      try {
+        if (id) {
+          await apiFetch(`/api/v1/clusters/${id}/`, { method: "PATCH", body: payload });
+          showToast("集群已更新", `集群 ${payload.name} 保存成功。`, "success");
+        } else {
+          await apiFetch("/api/v1/clusters/", { method: "POST", body: payload });
+          showToast("集群已创建", `集群 ${payload.name} 创建成功。`, "success");
+        }
+        document.getElementById("modal-cluster").close();
+        await loadAllData();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.hidden = false;
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+
+    // Confirm Delete
+    document.getElementById("btn-confirm-delete").addEventListener("click", async () => {
+      if (!state.pendingDelete) return;
+      const { type, id, name } = state.pendingDelete;
+      const errBox = document.getElementById("confirm-delete-error");
+      const btn = document.getElementById("btn-confirm-delete");
+      errBox.hidden = true;
+      btn.disabled = true;
+
+      const endpoints = {
+        instance: `/api/v1/instances/${id}/`,
+        department: `/api/v1/departments/${id}/`,
+        cluster: `/api/v1/clusters/${id}/`,
+      };
+      try {
+        await apiFetch(endpoints[type], { method: "DELETE" });
+        document.getElementById("modal-confirm-delete").close();
+        showToast("已删除", `${name} 已被删除。`, "success");
+        state.pendingDelete = null;
+        await loadAllData();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.hidden = false;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  // -------------------- Init --------------------
+  bindEvents();
+  const initialHash = window.location.hash.replace("#", "");
+  if (["overview", "instances", "topology"].includes(initialHash)) {
+    switchTab(initialHash);
+  }
+  loadAllData();
+})();
+</script>

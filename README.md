@@ -11,6 +11,7 @@
 | 3. 账号密码维护 + 每 12 小时随机轮换并加密记录 | `core/fields.py`（`MultiFernet` 透明加解密字段）、`instances/services/rotation.py`、`instances/tasks.py`（`timedelta(hours=12)`） |
 | 4. 每天 00:00 按部门和集群维度统计实例数量入库 | `instances/services/statistics.py`（DB 层聚合 + 事务幂等入库）、`instances/tasks.py`（`crontab(hour=0, minute=0)`，时区 `Asia/Shanghai`） |
 | 5. 统计每个请求耗时的中间件 | `core/middleware.py`（`RequestTimingMiddleware`：单调高精度计时、注入 `X-Request-Duration-Ms` 响应头、输出结构化耗时日志与慢请求告警） |
+| 6. 可视化管理控制台（加分项） | `/` 首页（`instances/templates/instances/dashboard.html`）：零外部 CDN 依赖，提供部门×集群 SVG 统计图、引擎分布环形图、实例 CRUD、一键 TCP 探测、密码轮换审计抽屉、中间件耗时实时监控及浅/深色主题 |
 
 ---
 
@@ -29,8 +30,10 @@
 │   ├── models.py               # 部门、集群、实例、密码轮换记录、每日统计模型
 │   ├── serializers.py          # DRF 序列化器（敏感字段 write_only 脱敏）
 │   ├── filters.py              # 列表多维过滤
-│   ├── views.py                # CRUD ViewSets + TCP 探测/轮换/统计接口
+│   ├── views.py                # 可视化首页视图 + CRUD ViewSets + TCP 探测/轮换/统计接口
 │   ├── tasks.py                # Celery 定时任务（12h 密码轮换、00:00 每日统计）
+│   ├── templates/instances/    # 零外部依赖可视化控制台模板（SVG 图表 + 深浅色 Token）
+│   ├── management/commands/    # `seed_demo_data` 演示数据幂等初始化命令
 │   └── services/               # 领域服务层（probe / rotation / statistics）
 ├── tests/                      # pytest 自动化测试套件
 ├── Dockerfile
@@ -81,8 +84,15 @@ docker compose up --build
 ```
 
 启动后访问：
+- **可视化管理控制台**：`http://localhost:8000/`
 - Swagger 接口文档：`http://localhost:8000/api/docs/`
 - 健康检查：`http://localhost:8000/health/`
+
+如需一键灌入演示数据（部门、集群、实例、轮换记录与统计快照，支持幂等重跑）：
+
+```bash
+docker compose exec web python manage.py seed_demo_data --local-port=8000
+```
 
 ### 方式二：本地 Python 虚拟环境运行
 
@@ -94,6 +104,7 @@ pip install -r requirements.txt
 # 仅验证 Web API（无 Redis 时可开启 eager 模式同步执行 Celery 任务）
 export CELERY_TASK_ALWAYS_EAGER=true
 python manage.py migrate
+python manage.py seed_demo_data --local-port=8000   # 可选：写入演示数据
 python manage.py runserver 0.0.0.0:8000
 ```
 
@@ -169,9 +180,10 @@ curl -s http://127.0.0.1:8000/api/v1/stats/daily/
 pytest
 ```
 
-测试套件共 25 项用例，覆盖：
+测试套件共 27 项用例，覆盖：
 - `tests/test_models_and_encryption.py`：原生 SQL 密文落库校验、`QuerySet.update` 加密、`MultiFernet` 密钥轮换、联合唯一约束与外键 `PROTECT`
 - `tests/test_crud_api.py`：部门/集群/实例 CRUD、删除受保护资源返回 `409 Conflict`、密码脱敏与局部更新保留原密码、零 N+1 查询断言、Swagger/健康检查接口
+- `tests/test_dashboard.py`：可视化控制台页面渲染与 `X-Request-Duration-Ms` 响应头校验、`seed_demo_data` 幂等性校验
 - `tests/test_tcp_probe.py`：真实本地 TCP Socket 监听可达探测、连接被拒、超时控制与非法参数校验
 - `tests/test_password_rotation.py`：密码复杂度与随机性、12h Celery Beat 调度校验、批量定时轮换加密入库与审计日志、单实例故障隔离、手动轮换 API
 - `tests/test_daily_stats.py`：每日 00:00 Celery Beat 调度与时区校验、多维聚合准确性、重复执行与实例变更后的严格幂等性、统计报表查询 API

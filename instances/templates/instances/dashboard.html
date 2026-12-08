@@ -1,0 +1,602 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>数据库实例管理系统 · 可视化控制台</title>
+  <script>
+    (function () {
+      const saved = localStorage.getItem("dbim-theme");
+      const preferred = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      document.documentElement.setAttribute("data-theme", saved || preferred);
+    })();
+  </script>
+  {% include "instances/partials/_styles.html" %}
+</head>
+<body
+  data-slow-threshold="{{ slow_request_threshold_ms }}"
+  data-probe-timeout="{{ tcp_probe_default_timeout }}"
+  data-probe-max-timeout="{{ tcp_probe_max_timeout }}"
+>
+  <a href="#main-content" class="skip-link">跳转到主内容</a>
+
+  <header class="topbar">
+    <div class="topbar__inner">
+      <div class="brand">
+        <span class="brand__mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+            <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+            <path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"></path>
+          </svg>
+        </span>
+        <div>
+          <h1 class="brand__title">数据库实例管理系统</h1>
+          <p class="brand__sub">DB Instance Manager · 可视化控制台</p>
+        </div>
+      </div>
+
+      <nav aria-label="主导航">
+        <div class="tablist" role="tablist">
+          <button type="button" class="tab" role="tab" id="tab-overview" aria-selected="true" aria-controls="panel-overview" data-tab="overview">
+            总览与统计
+          </button>
+          <button type="button" class="tab" role="tab" id="tab-instances" aria-selected="false" aria-controls="panel-instances" data-tab="instances">
+            数据库实例
+            <span class="tab__count" id="nav-instance-count">0</span>
+          </button>
+          <button type="button" class="tab" role="tab" id="tab-topology" aria-selected="false" aria-controls="panel-topology" data-tab="topology">
+            部门与集群
+          </button>
+        </div>
+      </nav>
+
+      <div class="topbar__actions">
+        <button
+          type="button"
+          class="timing-pill"
+          id="btn-timing-drawer"
+          title="查看中间件统计的实时请求耗时（X-Request-Duration-Ms）"
+        >
+          <span class="timing-pill__dot" aria-hidden="true"></span>
+          <span>耗时</span>
+          <strong class="mono tabular" id="header-latest-ms">-- ms</strong>
+        </button>
+
+        <button
+          type="button"
+          class="btn btn--icon"
+          id="btn-theme-toggle"
+          aria-label="切换浅色或深色主题"
+          title="切换浅色/深色主题"
+        >
+          <svg id="icon-theme" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+        </button>
+
+        <a class="btn btn--sm" href="/api/docs/" target="_blank" rel="noopener noreferrer">
+          Swagger API
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="main">
+    <!-- ==================== Panel 1: Overview & Stats ==================== -->
+    <section id="panel-overview" class="view-panel" role="tabpanel" aria-labelledby="tab-overview">
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">资产总览与每日多维统计</h2>
+          <p class="section-desc">按部门 × 集群查看每日 00:00 统计入库快照、数据库引擎分布与 TCP 可达健康状况</p>
+        </div>
+        <div class="section-actions">
+          <label for="stats-date-select" class="sr-only">选择统计日期</label>
+          <select id="stats-date-select" class="select" aria-label="选择统计日期">
+            <option value="">全部日期</option>
+          </select>
+          <button type="button" class="btn btn--primary" id="btn-collect-stats">
+            立即收集统计
+          </button>
+          <button type="button" class="btn" id="btn-refresh-all">
+            刷新数据
+          </button>
+        </div>
+      </div>
+
+      <div class="kpi-grid">
+        <article class="card">
+          <div class="kpi-card__label">
+            <span>数据库实例总数</span>
+            <span class="badge badge--accent" id="kpi-active-badge">运行中 0</span>
+          </div>
+          <div class="kpi-card__value" id="kpi-total-instances">0</div>
+          <div class="kpi-card__meta" id="kpi-status-breakdown">维护中 0 · 已下线 0</div>
+        </article>
+
+        <article class="card">
+          <div class="kpi-card__label">
+            <span>TCP 探测可达</span>
+            <span class="badge badge--neutral" id="kpi-probe-badge">待探测</span>
+          </div>
+          <div class="kpi-card__value" id="kpi-tcp-reachable">0 / 0</div>
+          <div class="kpi-card__meta" id="kpi-probe-meta">已探测 0 台 · 未探测 0 台</div>
+        </article>
+
+        <article class="card">
+          <div class="kpi-card__label">
+            <span>组织与集群覆盖</span>
+          </div>
+          <div class="kpi-card__value" id="kpi-topology-ratio">0 × 0</div>
+          <div class="kpi-card__meta" id="kpi-topology-meta">0 个部门 · 0 个集群</div>
+        </article>
+
+        <article class="card">
+          <div class="kpi-card__label">
+            <span>API 平均响应耗时</span>
+            <span class="badge badge--success">中间件实时统计</span>
+          </div>
+          <div class="kpi-card__value mono" id="kpi-avg-latency">-- ms</div>
+          <div class="kpi-card__meta" id="kpi-latency-meta">基于 X-Request-Duration-Ms（共 0 次请求）</div>
+        </article>
+      </div>
+
+      <div class="charts-grid">
+        <article class="card">
+          <div class="card__header">
+            <div>
+              <h3 class="card__title">部门 × 集群实例分布</h3>
+              <p class="card__subtitle" id="chart-dept-cluster-sub">来源于 DailyInstanceStat 统计入库表（总实例数 / 运行中实例数）</p>
+            </div>
+            <div class="legend-item__left" style="font-size: 12px; color: var(--ui-text-secondary);">
+              <span class="legend-swatch" style="background: var(--chart-c1);"></span><span>运行中</span>
+              <span class="legend-swatch" style="background: var(--ui-border-strong); margin-left: 8px;"></span><span>维护 / 下线</span>
+            </div>
+          </div>
+          <div id="chart-dept-cluster" class="chart-stage" aria-live="polite"></div>
+        </article>
+
+        <article class="card">
+          <div class="card__header">
+            <div>
+              <h3 class="card__title">引擎与运行健康分布</h3>
+              <p class="card__subtitle">当前托管实例按数据库引擎及状态汇总</p>
+            </div>
+          </div>
+          <div id="chart-engine-donut" class="donut-layout" aria-live="polite"></div>
+          <div class="status-bar-group">
+            <div class="status-bar-title">
+              <span>运行状态占比</span>
+              <span class="tabular" id="status-bar-total">0 台</span>
+            </div>
+            <div class="stacked-track" id="status-stacked-track" role="img" aria-label="实例运行状态占比条"></div>
+            <div class="status-bar-labels" id="status-bar-labels"></div>
+          </div>
+        </article>
+      </div>
+
+      <article class="card table-card">
+        <div class="table-card__header">
+          <div>
+            <h3 class="card__title">每日统计入库明细（DailyInstanceStat）</h3>
+            <p class="card__subtitle">每天 00:00 由 Celery Beat 自动幂等写入，支持点击右上角「立即收集统计」手动验证</p>
+          </div>
+          <span class="badge badge--neutral tabular" id="stats-row-count">0 条记录</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>统计日期</th>
+                <th>所属部门</th>
+                <th>所属集群</th>
+                <th class="num-col">实例总数</th>
+                <th class="num-col">运行中数量</th>
+                <th>入库更新时间</th>
+              </tr>
+            </thead>
+            <tbody id="stats-table-body">
+              <tr><td colspan="6" class="state-box">正在加载统计数据…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <!-- ==================== Panel 2: Database Instances ==================== -->
+    <section id="panel-instances" class="view-panel" role="tabpanel" aria-labelledby="tab-instances" hidden>
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">数据库实例管理</h2>
+          <p class="section-desc">维护实例元数据与加密凭据，支持实时 TCP 端口可达性探测及密码轮换审计</p>
+        </div>
+        <div class="section-actions">
+          <button type="button" class="btn btn--primary" id="btn-new-instance">
+            + 新增实例
+          </button>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <div class="filter-group">
+          <label for="filter-search" class="sr-only">搜索实例名称、主机或账号</label>
+          <input type="search" id="filter-search" class="input input--search" placeholder="搜索实例名、Host 或账号…">
+
+          <label for="filter-dept" class="sr-only">按部门筛选</label>
+          <select id="filter-dept" class="select">
+            <option value="">全部部门</option>
+          </select>
+
+          <label for="filter-cluster" class="sr-only">按集群筛选</label>
+          <select id="filter-cluster" class="select">
+            <option value="">全部集群</option>
+          </select>
+
+          <label for="filter-engine" class="sr-only">按引擎筛选</label>
+          <select id="filter-engine" class="select">
+            <option value="">全部引擎</option>
+            <option value="mysql">MySQL</option>
+            <option value="postgresql">PostgreSQL</option>
+            <option value="redis">Redis</option>
+            <option value="mongodb">MongoDB</option>
+            <option value="oracle">Oracle</option>
+            <option value="other">Other</option>
+          </select>
+
+          <label for="filter-status" class="sr-only">按状态筛选</label>
+          <select id="filter-status" class="select">
+            <option value="">全部状态</option>
+            <option value="active">运行中</option>
+            <option value="maintenance">维护中</option>
+            <option value="offline">已下线</option>
+          </select>
+
+          <button type="button" class="btn btn--ghost btn--sm" id="btn-clear-filters" hidden>
+            清除筛选
+          </button>
+        </div>
+        <span class="badge badge--neutral tabular" id="instances-filter-summary">共 0 台</span>
+      </div>
+
+      <article class="card table-card">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>实例名称 / 引擎</th>
+                <th>连接地址</th>
+                <th>所属部门 / 集群</th>
+                <th>运行状态</th>
+                <th>TCP 探测状态</th>
+                <th>凭据与轮换（加密）</th>
+                <th style="text-align: right;">操作</th>
+              </tr>
+            </thead>
+            <tbody id="instances-table-body">
+              <tr><td colspan="7" class="state-box">正在加载数据库实例…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <!-- ==================== Panel 3: Departments & Clusters ==================== -->
+    <section id="panel-topology" class="view-panel" role="tabpanel" aria-labelledby="tab-topology" hidden>
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">部门与集群管理</h2>
+          <p class="section-desc">维护组织归属与数据库集群维度；仍有关联实例的部门或集群受 PROTECT 保护，删除将返回 409 Conflict</p>
+        </div>
+      </div>
+
+      <div class="topology-grid">
+        <article class="card table-card">
+          <div class="table-card__header">
+            <div>
+              <h3 class="card__title">部门列表（Department）</h3>
+              <p class="card__subtitle" id="dept-count-sub">0 个部门</p>
+            </div>
+            <button type="button" class="btn btn--primary btn--sm" id="btn-new-dept">
+              + 新增部门
+            </button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>名称 / 编码</th>
+                  <th>负责人</th>
+                  <th class="num-col">实例数</th>
+                  <th style="text-align: right;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="departments-table-body">
+                <tr><td colspan="4" class="state-box">加载中…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="card table-card">
+          <div class="table-card__header">
+            <div>
+              <h3 class="card__title">集群列表（Cluster）</h3>
+              <p class="card__subtitle" id="cluster-count-sub">0 个集群</p>
+            </div>
+            <button type="button" class="btn btn--primary btn--sm" id="btn-new-cluster">
+              + 新增集群
+            </button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>名称 / 编码</th>
+                  <th>环境 / 地域</th>
+                  <th class="num-col">实例数</th>
+                  <th style="text-align: right;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="clusters-table-body">
+                <tr><td colspan="4" class="state-box">加载中…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== Modal: Instance Create/Edit ==================== -->
+  <dialog id="modal-instance" class="modal" aria-labelledby="modal-instance-title">
+    <div class="modal__header">
+      <h2 class="modal__title" id="modal-instance-title">新增数据库实例</h2>
+      <button type="button" class="btn btn--ghost btn--icon" data-close-modal aria-label="关闭对话框">✕</button>
+    </div>
+    <form id="form-instance" novalidate>
+      <div class="modal__body">
+        <div id="form-instance-error" class="form-error" hidden></div>
+        <input type="hidden" name="id">
+        <div class="form-grid">
+          <div class="form-field form-field--full">
+            <label class="form-label" for="inst-name">实例名称 *</label>
+            <input class="input" id="inst-name" name="name" required placeholder="例如 order-mysql-primary">
+          </div>
+
+          <div class="form-field">
+            <label class="form-label" for="inst-engine">数据库引擎 *</label>
+            <select class="select" id="inst-engine" name="engine" required>
+              <option value="mysql">MySQL</option>
+              <option value="postgresql">PostgreSQL</option>
+              <option value="redis">Redis</option>
+              <option value="mongodb">MongoDB</option>
+              <option value="oracle">Oracle</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+
+          <div class="form-field">
+            <label class="form-label" for="inst-role">节点角色</label>
+            <select class="select" id="inst-role" name="role">
+              <option value="primary">主库 (primary)</option>
+              <option value="replica">从库 (replica)</option>
+              <option value="standalone">单节点 (standalone)</option>
+            </select>
+          </div>
+
+          <div class="form-field">
+            <label class="form-label" for="inst-host">主机地址 (Host / IP) *</label>
+            <input class="input mono" id="inst-host" name="host" required placeholder="127.0.0.1 或内网域名">
+          </div>
+
+          <div class="form-field">
+            <label class="form-label" for="inst-port">TCP 端口 *</label>
+            <input class="input mono" id="inst-port" name="port" type="number" min="1" max="65535" required placeholder="3306">
+          </div>
+
+          <div class="form-field">
+            <label class="form-label" for="inst-dept">所属部门 *</label>
+            <select class="select" id="inst-dept" name="department" required></select>
+          </div>
+
+          <div class="form-field">
+            <label class="form-label" for="inst-cluster">所属集群 *</label>
+            <select class="select" id="inst-cluster" name="cluster" required></select>
+          </div>
+
+          <div class="form-field">
+            <label class="form-label" for="inst-status">运行状态</label>
+            <select class="select" id="inst-status" name="status">
+              <option value="active">运行中 (active)</option>
+              <option value="maintenance">维护中 (maintenance)</option>
+              <option value="offline">已下线 (offline)</option>
+            </select>
+          </div>
+
+          <div class="form-field">
+            <label class="form-label" for="inst-username">维护账号 *</label>
+            <input class="input mono" id="inst-username" name="username" required placeholder="db_admin">
+          </div>
+
+          <div class="form-field form-field--full">
+            <label class="form-label" for="inst-password" id="inst-password-label">初始密码 *</label>
+            <input class="input mono" id="inst-password" name="password" type="password" autocomplete="new-password" placeholder="后端采用 Fernet 对称加密落库，绝不回显明文">
+            <span class="form-hint" id="inst-password-hint">入库前通过 MultiFernet 自动加密，每 12 小时由 Celery 自动轮换。</span>
+          </div>
+
+          <div class="form-field form-field--full">
+            <label class="form-label" for="inst-desc">备注</label>
+            <textarea class="textarea" id="inst-desc" name="description" rows="2" placeholder="可选用途说明"></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="modal__footer">
+        <button type="button" class="btn" data-close-modal>取消</button>
+        <button type="submit" class="btn btn--primary" id="btn-save-instance">保存实例</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- ==================== Modal: Department Create/Edit ==================== -->
+  <dialog id="modal-department" class="modal" aria-labelledby="modal-dept-title">
+    <div class="modal__header">
+      <h2 class="modal__title" id="modal-dept-title">新增部门</h2>
+      <button type="button" class="btn btn--ghost btn--icon" data-close-modal aria-label="关闭对话框">✕</button>
+    </div>
+    <form id="form-department" novalidate>
+      <div class="modal__body">
+        <div id="form-dept-error" class="form-error" hidden></div>
+        <input type="hidden" name="id">
+        <div class="form-grid">
+          <div class="form-field">
+            <label class="form-label" for="dept-name">部门名称 *</label>
+            <input class="input" id="dept-name" name="name" required placeholder="例如 基础架构部">
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="dept-code">部门编码 *</label>
+            <input class="input mono" id="dept-code" name="code" required placeholder="例如 infra">
+          </div>
+          <div class="form-field form-field--full">
+            <label class="form-label" for="dept-owner">负责人</label>
+            <input class="input" id="dept-owner" name="owner" placeholder="负责人姓名">
+          </div>
+          <div class="form-field form-field--full">
+            <label class="form-label" for="dept-desc">描述</label>
+            <textarea class="textarea" id="dept-desc" name="description" rows="2"></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="modal__footer">
+        <button type="button" class="btn" data-close-modal>取消</button>
+        <button type="submit" class="btn btn--primary" id="btn-save-dept">保存部门</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- ==================== Modal: Cluster Create/Edit ==================== -->
+  <dialog id="modal-cluster" class="modal" aria-labelledby="modal-cluster-title">
+    <div class="modal__header">
+      <h2 class="modal__title" id="modal-cluster-title">新增集群</h2>
+      <button type="button" class="btn btn--ghost btn--icon" data-close-modal aria-label="关闭对话框">✕</button>
+    </div>
+    <form id="form-cluster" novalidate>
+      <div class="modal__body">
+        <div id="form-cluster-error" class="form-error" hidden></div>
+        <input type="hidden" name="id">
+        <div class="form-grid">
+          <div class="form-field">
+            <label class="form-label" for="cluster-name">集群名称 *</label>
+            <input class="input" id="cluster-name" name="name" required placeholder="例如 华东生产主集群">
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="cluster-code">集群编码 *</label>
+            <input class="input mono" id="cluster-code" name="code" required placeholder="例如 hz-prod-01">
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="cluster-env">环境 *</label>
+            <select class="select" id="cluster-env" name="environment">
+              <option value="prod">生产环境 (prod)</option>
+              <option value="staging">预发环境 (staging)</option>
+              <option value="dev">开发环境 (dev)</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="cluster-region">地域 / 机房</label>
+            <input class="input" id="cluster-region" name="region" placeholder="例如 cn-hangzhou">
+          </div>
+          <div class="form-field form-field--full">
+            <label class="form-label" for="cluster-desc">描述</label>
+            <textarea class="textarea" id="cluster-desc" name="description" rows="2"></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="modal__footer">
+        <button type="button" class="btn" data-close-modal>取消</button>
+        <button type="submit" class="btn btn--primary" id="btn-save-cluster">保存集群</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- ==================== Modal: Destructive Delete Confirmation ==================== -->
+  <dialog id="modal-confirm-delete" class="modal" aria-labelledby="confirm-delete-title">
+    <div class="modal__header">
+      <h2 class="modal__title" id="confirm-delete-title">确认删除</h2>
+      <button type="button" class="btn btn--ghost btn--icon" data-close-modal aria-label="关闭对话框">✕</button>
+    </div>
+    <div class="modal__body">
+      <div id="confirm-delete-error" class="form-error" hidden></div>
+      <p id="confirm-delete-message" style="margin: 0; line-height: 1.6;"></p>
+    </div>
+    <div class="modal__footer">
+      <button type="button" class="btn" data-close-modal>取消</button>
+      <button type="button" class="btn btn--danger" id="btn-confirm-delete">确认删除</button>
+    </div>
+  </dialog>
+
+  <!-- ==================== Side Drawer Backdrop ==================== -->
+  <div id="drawer-backdrop" class="drawer-backdrop" data-open="false" aria-hidden="true"></div>
+
+  <!-- ==================== Side Drawer: Password Rotation Audit Logs ==================== -->
+  <aside id="drawer-rotation-logs" class="drawer" data-open="false" aria-hidden="true" inert role="dialog" aria-modal="true" aria-labelledby="drawer-rotation-title">
+    <div class="drawer__header">
+      <div>
+        <h2 class="modal__title" id="drawer-rotation-title">密码轮换审计记录</h2>
+        <p class="card__subtitle" id="drawer-rotation-sub">仅展示加密归档状态与轮换元数据，不暴露明文密码</p>
+      </div>
+      <button type="button" class="btn btn--ghost btn--icon" data-close-drawer aria-label="关闭抽屉">✕</button>
+    </div>
+    <div class="drawer__body">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 8px;">
+        <span class="badge badge--accent">每 12 小时 Celery 自动轮换</span>
+        <button type="button" class="btn btn--primary btn--sm" id="btn-drawer-rotate-now">
+          立即手动轮换
+        </button>
+      </div>
+      <div id="rotation-logs-container"></div>
+    </div>
+  </aside>
+
+  <!-- ==================== Side Drawer: Request Timing Middleware Telemetry ==================== -->
+  <aside id="drawer-timing" class="drawer" data-open="false" aria-hidden="true" inert role="dialog" aria-modal="true" aria-labelledby="drawer-timing-title">
+    <div class="drawer__header">
+      <div>
+        <h2 class="modal__title" id="drawer-timing-title">请求耗时实时监控</h2>
+        <p class="card__subtitle">实时采集后端 <code>RequestTimingMiddleware</code> 注入的 <code>X-Request-Duration-Ms</code> 响应头</p>
+      </div>
+      <button type="button" class="btn btn--ghost btn--icon" data-close-drawer aria-label="关闭抽屉">✕</button>
+    </div>
+    <div class="drawer__body">
+      <div class="kpi-grid" style="grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 16px;">
+        <div class="card" style="padding: 12px;">
+          <div class="kpi-card__label" style="font-size: 12px;">记录次数</div>
+          <div class="kpi-card__value tabular" id="timing-stat-count" style="font-size: 20px; margin: 4px 0 0;">0</div>
+        </div>
+        <div class="card" style="padding: 12px;">
+          <div class="kpi-card__label" style="font-size: 12px;">平均耗时</div>
+          <div class="kpi-card__value mono tabular" id="timing-stat-avg" style="font-size: 20px; margin: 4px 0 0;">--</div>
+        </div>
+        <div class="card" style="padding: 12px;">
+          <div class="kpi-card__label" style="font-size: 12px;">最大耗时</div>
+          <div class="kpi-card__value mono tabular" id="timing-stat-max" style="font-size: 20px; margin: 4px 0 0;">--</div>
+        </div>
+      </div>
+
+      <div class="card" style="padding: 14px; margin-bottom: 16px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+          <strong style="font-size: 13px;">最近请求耗时趋势 (ms)</strong>
+          <span style="font-size: 12px; color: var(--ui-text-muted);" id="timing-threshold-label">慢请求阈值 500 ms</span>
+        </div>
+        <div id="timing-sparkline"></div>
+      </div>
+
+      <div id="timing-history-list"></div>
+    </div>
+  </aside>
+
+  <!-- ==================== Toast Notifications ==================== -->
+  <div id="toast-stack" class="toast-stack" role="status" aria-live="polite"></div>
+
+  {% include "instances/partials/_scripts.html" %}
+</body>
+</html>

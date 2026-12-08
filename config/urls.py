@@ -4,6 +4,8 @@ from django.http import JsonResponse
 from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
+from instances.views import dashboard_view
+
 
 def health_check(_request):
     """Lightweight liveness/readiness endpoint verifying database connectivity."""
@@ -13,6 +15,7 @@ def health_check(_request):
 
 
 urlpatterns = [
+    path("", dashboard_view, name="dashboard"),
     path("admin/", admin.site.urls),
     path("health/", health_check, name="health-check"),
     path("api/v1/", include("instances.urls")),
