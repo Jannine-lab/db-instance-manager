@@ -1,147 +1,214 @@
 # 数据库实例管理系统（DB Instance Manager）
 
-基于 **Python 3.12 + Django 5.2 + Django REST Framework + Celery + Redis + SQLite** 实现的企业内部数据库实例管理系统。
+基于 **Python 3.12 + Django 5.2 + Django REST Framework + Celery + Redis + SQLite** 构建的企业内部数据库实例管理系统，提供资产建模与 CRUD 接口、TCP 端口可达性主动探测、凭据字段级加密与每 12 小时自动密码轮换、每日 00:00 按部门和集群维度统计入库、全链路请求耗时中间件以及内置的可视化管理控制台。
 
-## 功能对照
-
-| 需求项 | 实现方式与核心代码位置 |
-| --- | --- |
-| 1. 实例、集群、部门等多表模型设计 | `instances/models.py`：`Department`、`Cluster`、`DatabaseInstance`、`PasswordRotationLog`、`DailyInstanceStat` |
-| 2. 对应模型 CRUD 接口 + TCP 端口可达探测 API | `instances/views.py`、`instances/serializers.py`、`instances/services/probe.py`（支持分页、筛选、搜索、OpenAPI Swagger 文档） |
-| 3. 账号密码维护 + 每 12 小时随机轮换并加密记录 | `core/fields.py`（`MultiFernet` 透明加解密字段）、`instances/services/rotation.py`、`instances/tasks.py`（`timedelta(hours=12)`） |
-| 4. 每天 00:00 按部门和集群维度统计实例数量入库 | `instances/services/statistics.py`（DB 层聚合 + 事务幂等入库）、`instances/tasks.py`（`crontab(hour=0, minute=0)`，时区 `Asia/Shanghai`） |
-| 5. 统计每个请求耗时的中间件 | `core/middleware.py`（`RequestTimingMiddleware`：单调高精度计时、注入 `X-Request-Duration-Ms` 响应头、输出结构化耗时日志与慢请求告警） |
-| 6. 可视化管理控制台（加分项） | `/` 首页（`instances/templates/instances/dashboard.html`）：零外部 CDN 依赖，提供部门×集群 SVG 统计图、引擎分布环形图、实例 CRUD、一键 TCP 探测、密码轮换审计抽屉、中间件耗时实时监控及浅/深色主题 |
+详细架构与实现方案请参阅开发设计文档：[docs/design.md](docs/design.md)。
 
 ---
 
-## 项目结构
+## 核心功能
+
+1. **多维度资产管理**
+   - 维护部门（`Department`）、集群（`Cluster`）与数据库实例（`DatabaseInstance`）三类核心实体，以及密码轮换审计日志（`PasswordRotationLog`）和每日统计快照（`DailyInstanceStat`）。
+   - `DatabaseInstance` 同时外键关联 `Department` 与 `Cluster`（`on_delete=PROTECT`），删除仍有关联实例的部门或集群时统一返回 `409 Conflict`。
+   - 对 `(host, port)` 建立联合唯一约束，对 `(department, cluster)` 与 `status` 建立数据库索引。
+2. **RESTful CRUD 与主动 TCP 探测**
+   - 提供完整的部门、集群、数据库实例增删改查接口，支持分页、多条件过滤、关键字搜索与字段排序。
+   - 提供 `POST /api/v1/instances/{id}/probe/` 接口，通过 `socket.create_connection` 在受控超时时间（默认 3s，上限 10s）内探测实例 TCP 端口可达性，记录连通结果、延迟（ms）、错误原因与探测时间并回写实例快照。
+   - 自动生成 OpenAPI 3 Schema（`/api/schema/`）与 Swagger UI（`/api/docs/`）。
+3. **敏感凭据加密与每 12 小时密码轮换**
+   - 自定义 `EncryptedTextField`，基于 `cryptography.fernet.MultiFernet` 对数据库密码和历史轮换记录进行透明对称认证加密（带 `fernet:v1:` 版本前缀），支持多密钥配置实现无停机密钥轮换。
+   - API 响应和 Django Admin 均屏蔽明文密码；编辑实例时未传 `password` 自动保留原有加密密码。
+   - Celery Beat 每隔 12 小时触发 `instances.tasks.rotate_all_instance_passwords`，使用 `secrets` 生成 24 位强随机密码，单实例事务更新并写入加密审计日志，批量任务具备单实例故障隔离。
+4. **每日 00:00 多维度统计入库**
+   - 统一使用 `Asia/Shanghai` 时区，Celery Beat 每天 `00:00` 触发 `instances.tasks.collect_daily_instance_stats`。
+   - 在数据库层按 `(department, cluster)` 聚合实例总数与运行中（`active`）数量，基于 `(stat_date, department, cluster)` 联合唯一约束幂等写入，并清理同日期已归零的过期维度。
+   - 提供只读报表查询接口 `GET /api/v1/stats/daily/` 与手动补跑接口 `POST /api/v1/stats/daily/collect/`。
+5. **请求耗时统计中间件**
+   - `RequestTimingMiddleware` 注册在 `MIDDLEWARE` 首位，使用单调时钟 `time.perf_counter()` 测量每个请求的端到端耗时（ms）。
+   - 自动注入响应头 `X-Request-Duration-Ms`，在 `try ... finally` 中确保异常请求也能输出结构化日志，超过慢请求阈值（默认 `500ms`）自动输出 `WARNING` 告警。
+6. **内置可视化管理控制台**
+   - 访问 `/` 即可使用零外部 CDN 依赖的 Web 控制台，包含：总览 KPI 与部门×集群 SVG 水平堆叠图、数据库引擎环形图与状态占比条、实例筛选/CRUD/一键 TCP 探测/密码轮换与加密审计抽屉、部门与集群双栏管理、浅/深色主题切换，以及实时采集 `X-Request-Duration-Ms` 响应头的请求耗时监控抽屉。
+
+---
+
+## 技术栈
+
+| 分类 | 组件 / 选型 |
+| --- | --- |
+| 运行时与框架 | Python 3.12、Django 5.2、Django REST Framework 3.18 |
+| 过滤与接口文档 | `django-filter`、`drf-spectacular`（Swagger UI / OpenAPI 3） |
+| 异步与定时调度 | Celery 5、Celery Beat、Redis 7 |
+| 数据加密 | `cryptography`（`Fernet` / `MultiFernet`） |
+| 数据库 | SQLite（自动启用 `WAL` 模式、`busy_timeout=5000`、`foreign_keys=ON`） |
+| WSGI 与容器化 | Gunicorn、Docker、Docker Compose |
+| 自动化测试 | `pytest`、`pytest-django` |
+
+---
+
+## 项目目录结构
 
 ```text
 .
-├── config/                     # Django 配置、URL 路由、Celery 与 Beat 调度配置
-├── core/                       # 公共基础设施
-│   ├── fields.py               # EncryptedTextField（MultiFernet 对称认证加密 + 密钥轮换支持）
-│   ├── middleware.py           # RequestTimingMiddleware（请求耗时统计中间件）
-│   ├── exceptions.py           # DRF 异常处理（ProtectedError -> 409 Conflict）
-│   ├── signals.py              # SQLite WAL 模式 & busy_timeout 自动开启
-│   └── models.py               # TimestampedModel 抽象基类
-├── instances/                  # 数据库实例管理核心业务应用
-│   ├── models.py               # 部门、集群、实例、密码轮换记录、每日统计模型
-│   ├── serializers.py          # DRF 序列化器（敏感字段 write_only 脱敏）
-│   ├── filters.py              # 列表多维过滤
-│   ├── views.py                # 可视化首页视图 + CRUD ViewSets + TCP 探测/轮换/统计接口
-│   ├── tasks.py                # Celery 定时任务（12h 密码轮换、00:00 每日统计）
-│   ├── templates/instances/    # 零外部依赖可视化控制台模板（SVG 图表 + 深浅色 Token）
-│   ├── management/commands/    # `seed_demo_data` 演示数据幂等初始化命令
-│   └── services/               # 领域服务层（probe / rotation / statistics）
-├── tests/                      # pytest 自动化测试套件
+├── config/
+│   ├── __init__.py
+│   ├── asgi.py
+│   ├── celery.py
+│   ├── settings.py
+│   ├── urls.py
+│   └── wsgi.py
+├── core/
+│   ├── apps.py
+│   ├── exceptions.py
+│   ├── fields.py
+│   ├── middleware.py
+│   ├── models.py
+│   └── signals.py
+├── docs/
+│   └── design.md
+├── instances/
+│   ├── admin.py
+│   ├── apps.py
+│   ├── filters.py
+│   ├── management/
+│   │   └── commands/
+│   │       └── seed_demo_data.py
+│   ├── migrations/
+│   │   └── 0001_initial.py
+│   ├── models.py
+│   ├── serializers.py
+│   ├── services/
+│   │   ├── probe.py
+│   │   ├── rotation.py
+│   │   └── statistics.py
+│   ├── tasks.py
+│   ├── templates/
+│   │   └── instances/
+│   │       ├── dashboard.html
+│   │       └── partials/
+│   │           ├── _scripts.html
+│   │           └── _styles.html
+│   ├── urls.py
+│   └── views.py
+├── tests/
+│   ├── conftest.py
+│   ├── test_crud_api.py
+│   ├── test_daily_stats.py
+│   ├── test_dashboard.py
+│   ├── test_models_and_encryption.py
+│   ├── test_password_rotation.py
+│   ├── test_tcp_probe.py
+│   └── test_timing_middleware.py
 ├── Dockerfile
 ├── docker-compose.yml
+├── manage.py
+├── pytest.ini
+├── requirements.txt
 ├── .env.example
-└── requirements.txt
+└── README.md
 ```
-
----
-
-## 核心设计亮点
-
-1. **规范化的多表关联与防误删保护**
-   - `DatabaseInstance` 同时关联 `Department` 和 `Cluster`（均为 `on_delete=PROTECT`），支持跨部门共享集群、单部门多集群的真实企业架构，使「部门 × 集群」二维统计具备实际业务意义。
-   - 删除仍有关联实例的部门或集群时，自定义异常处理器统一返回 `409 Conflict`（而非 500 报错）。
-   - 列表接口通过 `select_related` 和 `Count` 注解消除 N+1 查询（已在自动化测试中用 `django_assert_num_queries` 验证）。
-2. **字段级对称认证加密与接口脱敏**
-   - 基于 `cryptography.fernet.MultiFernet`（AES-128-CBC + HMAC-SHA256）实现 `EncryptedTextField`，数据库仅保存带版本前缀 `fernet:v1:` 的密文，支持逗号分隔多密钥以实现无停机密钥轮换。
-   - API 响应始终隐藏明文密码（`password` 为 `write_only`，仅返回 `has_password` 与 `password_rotated_at`），Django Admin 同样屏蔽明文展示。
-3. **可扩展、故障隔离的 12 小时密码轮换**
-   - 使用密码学安全随机数 `secrets` 生成 24 位强随机密码（兼顾大小写、数字及 DSN 友好特殊字符）。
-   - 抽象 `CredentialApplier` 接口（默认内置本地模拟记录实现，生产环境可按引擎扩展对接 MySQL/PostgreSQL 执行 `ALTER USER`）。
-   - 单实例更新与 `PasswordRotationLog` 加密归档包裹在 `transaction.atomic()` 中，批量执行时单实例失败不会中断其他实例。
-4. **严格幂等的每日 00:00 统计入库**
-   - 统一使用 `Asia/Shanghai` 时区；数据库层直接通过 `values("department_id", "cluster_id").annotate(...)` 聚合实例总数与 `active` 运行中数量。
-   - 统计表对 `(stat_date, department, cluster)` 建立联合唯一约束，写入采用 `update_or_create` 并清理同日已归零的过期维度，多次重跑严格幂等。
-5. **SQLite 多容器并发安全**
-   - 在数据库连接建立时通过 Django 信号自动启用 `PRAGMA journal_mode=WAL`、`PRAGMA synchronous=NORMAL`、`PRAGMA busy_timeout=5000` 和 `PRAGMA foreign_keys=ON`，保障 Docker Compose 中 `web`、`celery_worker`、`celery_beat` 共享 SQLite 数据卷时的并发可靠性。
 
 ---
 
 ## 快速启动
 
-### 方式一：Docker Compose 一键启动（推荐）
+### 方式一：Docker Compose 启动
 
-可选先生成加密密钥并写入 `.env`（若不配置，开发模式会自动基于 `SECRET_KEY` 派生开发密钥以便开箱即用）：
+1. 按需创建 `.env` 并生成正式加密密钥（开发模式下未设置 `FIELD_ENCRYPTION_KEYS` 时会自动基于 `SECRET_KEY` 派生开发密钥）：
 
 ```bash
 cp .env.example .env
-# 可选：生成正式 Fernet 密钥并填入 .env 的 FIELD_ENCRYPTION_KEYS
 python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
-启动全部服务（Django Web + Redis + Celery Worker + Celery Beat）：
+2. 一键构建并启动 `redis`、`web`、`celery_worker`、`celery_beat` 四个容器：
 
 ```bash
 docker compose up --build
 ```
 
-启动后访问：
-- **可视化管理控制台**：`http://localhost:8000/`
-- Swagger 接口文档：`http://localhost:8000/api/docs/`
-- 健康检查：`http://localhost:8000/health/`
-
-如需一键灌入演示数据（部门、集群、实例、轮换记录与统计快照，支持幂等重跑）：
+3. 可选写入演示数据（幂等命令，可重复执行）：
 
 ```bash
 docker compose exec web python manage.py seed_demo_data --local-port=8000
 ```
 
-### 方式二：本地 Python 虚拟环境运行
+### 方式二：本地 Python 虚拟环境启动
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# 仅验证 Web API（无 Redis 时可开启 eager 模式同步执行 Celery 任务）
 export CELERY_TASK_ALWAYS_EAGER=true
 python manage.py migrate
-python manage.py seed_demo_data --local-port=8000   # 可选：写入演示数据
+python manage.py seed_demo_data --local-port=8000
 python manage.py runserver 0.0.0.0:8000
 ```
 
-如本机已启动 Redis，可另开终端分别启动 Worker 与 Beat：
+若本机运行有 Redis，可取消 `CELERY_TASK_ALWAYS_EAGER` 并另开终端启动 Worker 与 Beat：
 
 ```bash
 celery -A config worker -l info
 celery -A config beat -l info
 ```
 
+### 服务访问入口
+
+| 入口 | 路径 | 说明 |
+| --- | --- | --- |
+| 可视化控制台 | `http://localhost:8000/` | 资产总览图表、CRUD、TCP 探测、密码轮换审计、耗时监控 |
+| Swagger UI | `http://localhost:8000/api/docs/` | 交互式 OpenAPI 调试界面 |
+| OpenAPI Schema | `http://localhost:8000/api/schema/` | OpenAPI 3 JSON/YAML 规范 |
+| API 根目录 | `http://localhost:8000/api/v1/` | DRF 可浏览接口入口 |
+| Django Admin | `http://localhost:8000/admin/` | 后台管理（隐藏明文密码字段） |
+| 健康检查 | `http://localhost:8000/health/` | 数据库连通性探活 |
+
 ---
 
-## API 概览与调用示例
+## 环境变量说明
 
-| 功能 | 方法与路径 |
-| --- | --- |
-| 部门 CRUD | `GET/POST /api/v1/departments/`，`GET/PUT/PATCH/DELETE /api/v1/departments/{id}/` |
-| 集群 CRUD | `GET/POST /api/v1/clusters/`，`GET/PUT/PATCH/DELETE /api/v1/clusters/{id}/` |
-| 数据库实例 CRUD | `GET/POST /api/v1/instances/`，`GET/PUT/PATCH/DELETE /api/v1/instances/{id}/` |
-| 主动 TCP 端口探测 | `POST /api/v1/instances/{id}/probe/` |
-| 手动密码轮换 / 查看轮换日志 | `POST /api/v1/instances/{id}/rotate-password/`，`GET /api/v1/instances/{id}/rotation-logs/` |
-| 查询每日统计 / 手动补跑统计 | `GET /api/v1/stats/daily/`，`POST /api/v1/stats/daily/collect/` |
-| OpenAPI 文档与健康检查 | `GET /api/docs/`，`GET /api/schema/`，`GET /health/` |
+| 变量名 | 默认值 | 说明 |
+| --- | --- | --- |
+| `DJANGO_SECRET_KEY` | 开发占位值 | Django 签名密钥，生产环境必须替换 |
+| `DJANGO_DEBUG` | `true` | 是否开启调试模式；设为 `false` 时强制要求配置 `FIELD_ENCRYPTION_KEYS` |
+| `DJANGO_ALLOWED_HOSTS` | `localhost,127.0.0.1,0.0.0.0,testserver` | 允许访问的主机名列表（逗号分隔） |
+| `SQLITE_DB_PATH` | `data/db.sqlite3` | SQLite 文件路径（Docker 中为 `/app/data/db.sqlite3`） |
+| `FIELD_ENCRYPTION_KEYS` | 空（开发自动派生） | 逗号分隔的 Fernet 密钥列表，首个用于加密新值，全部可用于解密 |
+| `CELERY_BROKER_URL` | `redis://localhost:6379/0` | Celery 消息队列地址 |
+| `CELERY_RESULT_BACKEND` | `redis://localhost:6379/1` | Celery 结果存储地址 |
+| `CELERY_TASK_ALWAYS_EAGER` | `false` | 设为 `true` 时同步执行 Celery 任务（适用于无 Redis 本地调试） |
+| `TCP_PROBE_DEFAULT_TIMEOUT` | `3.0` | TCP 探测默认超时时间（秒） |
+| `TCP_PROBE_MAX_TIMEOUT` | `10.0` | TCP 探测允许设置的最大超时时间（秒） |
+| `PASSWORD_ROTATION_LENGTH` | `24` | 自动轮换生成的随机密码长度（最小 12） |
+| `SLOW_REQUEST_THRESHOLD_MS` | `500.0` | 慢请求告警日志阈值（毫秒） |
 
-### `curl` 快速验证
+---
+
+## API 接口清单
+
+| 模块 | 方法与路径 | 支持的查询参数 |
+| --- | --- | --- |
+| 部门 CRUD | `GET/POST /api/v1/departments/`<br>`GET/PUT/PATCH/DELETE /api/v1/departments/{id}/` | `search`、`ordering`、`page` |
+| 集群 CRUD | `GET/POST /api/v1/clusters/`<br>`GET/PUT/PATCH/DELETE /api/v1/clusters/{id}/` | `environment`、`region`、`search`、`ordering`、`page` |
+| 实例 CRUD | `GET/POST /api/v1/instances/`<br>`GET/PUT/PATCH/DELETE /api/v1/instances/{id}/` | `department`、`cluster`、`engine`、`role`、`status`、`last_probe_reachable`、`search`、`ordering`、`page` |
+| TCP 端口探测 | `POST /api/v1/instances/{id}/probe/` | Body 可选 `{"timeout": 2.0}` |
+| 手动密码轮换 | `POST /api/v1/instances/{id}/rotate-password/` | 无 |
+| 密码轮换日志 | `GET /api/v1/instances/{id}/rotation-logs/` | `page` |
+| 每日统计查询 | `GET /api/v1/stats/daily/` | `stat_date`、`stat_date_after`、`stat_date_before`、`department`、`cluster`、`ordering`、`page` |
+| 手动触发统计 | `POST /api/v1/stats/daily/collect/` | Body 可选 `{"stat_date": "2026-12-08"}` |
+
+### `curl` 调用示例
 
 ```bash
-# 1. 创建部门与集群
 curl -s -X POST http://127.0.0.1:8000/api/v1/departments/ \
   -H "Content-Type: application/json" \
-  -d '{"name": "基础架构部", "code": "infra", "owner": "张三"}'
+  -d '{"name": "基础架构部", "code": "infra", "owner": "张明"}'
 
 curl -s -X POST http://127.0.0.1:8000/api/v1/clusters/ \
   -H "Content-Type: application/json" \
-  -d '{"name": "华东生产集群", "code": "mysql-prod-hz-01", "environment": "prod", "region": "cn-hangzhou"}'
+  -d '{"name": "华东生产主集群", "code": "hz-prod-01", "environment": "prod", "region": "cn-hangzhou"}'
 
-# 2. 创建数据库实例（密码仅写入、加密入库、响应不回显）
 curl -s -X POST http://127.0.0.1:8000/api/v1/instances/ \
   -H "Content-Type: application/json" \
   -d '{
@@ -157,20 +224,26 @@ curl -s -X POST http://127.0.0.1:8000/api/v1/instances/ \
     "password": "Initial#SecretPassword123"
   }'
 
-# 3. 探测实例 TCP 端口是否可达（注意响应头中的 X-Request-Duration-Ms）
 curl -i -X POST http://127.0.0.1:8000/api/v1/instances/1/probe/ \
   -H "Content-Type: application/json" \
   -d '{"timeout": 2.0}'
 
-# 4. 手动触发单实例密码轮换并查看审计记录
 curl -s -X POST http://127.0.0.1:8000/api/v1/instances/1/rotate-password/
 curl -s http://127.0.0.1:8000/api/v1/instances/1/rotation-logs/
 
-# 5. 手动触发每日统计入库并查询报表
 curl -s -X POST http://127.0.0.1:8000/api/v1/stats/daily/collect/ \
   -H "Content-Type: application/json" -d '{}'
 curl -s http://127.0.0.1:8000/api/v1/stats/daily/
 ```
+
+---
+
+## Celery 定时任务
+
+| 调度名称 | 任务路径 | 调度周期（时区 `Asia/Shanghai`） | 说明 |
+| --- | --- | --- | --- |
+| `rotate-instance-passwords-every-12h` | `instances.tasks.rotate_all_instance_passwords` | `timedelta(hours=12)` | 随机轮换全部实例密码并加密写入实例表与审计日志表 |
+| `collect-daily-instance-stats-midnight` | `instances.tasks.collect_daily_instance_stats` | `crontab(hour=0, minute=0)` | 按部门和集群维度统计实例数与运行中数量并幂等入库 |
 
 ---
 
@@ -180,11 +253,12 @@ curl -s http://127.0.0.1:8000/api/v1/stats/daily/
 pytest
 ```
 
-测试套件共 27 项用例，覆盖：
-- `tests/test_models_and_encryption.py`：原生 SQL 密文落库校验、`QuerySet.update` 加密、`MultiFernet` 密钥轮换、联合唯一约束与外键 `PROTECT`
-- `tests/test_crud_api.py`：部门/集群/实例 CRUD、删除受保护资源返回 `409 Conflict`、密码脱敏与局部更新保留原密码、零 N+1 查询断言、Swagger/健康检查接口
-- `tests/test_dashboard.py`：可视化控制台页面渲染与 `X-Request-Duration-Ms` 响应头校验、`seed_demo_data` 幂等性校验
-- `tests/test_tcp_probe.py`：真实本地 TCP Socket 监听可达探测、连接被拒、超时控制与非法参数校验
-- `tests/test_password_rotation.py`：密码复杂度与随机性、12h Celery Beat 调度校验、批量定时轮换加密入库与审计日志、单实例故障隔离、手动轮换 API
-- `tests/test_daily_stats.py`：每日 00:00 Celery Beat 调度与时区校验、多维聚合准确性、重复执行与实例变更后的严格幂等性、统计报表查询 API
-- `tests/test_timing_middleware.py`：`X-Request-Duration-Ms` 响应头注入、正常日志记录、慢请求 `WARNING` 告警、视图抛异常时的 `finally` 耗时兜底记录
+共 7 个测试文件、27 项测试用例：
+
+- `tests/test_models_and_encryption.py`：原生 SQL 校验密文落库、`QuerySet.update` 加密、`MultiFernet` 密钥轮换、`(host, port)` 唯一约束、外键 `PROTECT`
+- `tests/test_crud_api.py`：部门/集群/实例 CRUD、受保护资源删除返回 `409 Conflict`、密码脱敏与编辑保留原密码、`django_assert_num_queries` 防 N+1 查询断言、探活与 OpenAPI 接口
+- `tests/test_tcp_probe.py`：真实本地监听 Socket 可达探测、连接被拒、连接超时及非法 `timeout` 参数校验
+- `tests/test_password_rotation.py`：强随机密码复杂度、12h Celery Beat 调度校验、批量定时轮换密文落库与审计记录、单实例故障隔离、手动轮换与日志接口
+- `tests/test_daily_stats.py`：每日 00:00 Beat 调度与时区校验、多维聚合统计准确性、同日重跑与删除后过期组合清理的严格幂等性、统计查询与手动收集接口
+- `tests/test_timing_middleware.py`：`X-Request-Duration-Ms` 响应头注入、正常日志记录、慢请求 `WARNING` 告警、视图抛异常时 `finally` 兜底记录
+- `tests/test_dashboard.py`：可视化控制台页面渲染与耗时响应头、`seed_demo_data` 管理命令幂等性
