@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+ENV/
+env/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Django
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+data/
+staticfiles/
+media/
+local_settings.py
+
+# Celery
+celerybeat-schedule*
+celerybeat.pid
+
+# Environment & IDE
+.env
+.DS_Store
+.idea/
+.vscode/
+*.log
