@@ -73,7 +73,6 @@ def test_scheduled_password_rotation_task_encrypts_instance_and_audit_log(
         assert log.trigger_source == PasswordRotationLog.TriggerSource.SCHEDULED
         assert log.encrypted_password == inst.password
 
-        # Verify raw DB column in PasswordRotationLog is encrypted, not plaintext.
         with connection.cursor() as cursor:
             cursor.execute(
                 "SELECT encrypted_password FROM instances_passwordrotationlog WHERE id = %s",

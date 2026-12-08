@@ -33,7 +33,6 @@ from .services import (
 
 
 def dashboard_view(request):
-    """Render the interactive visual management console."""
     return render(
         request,
         "instances/dashboard.html",
@@ -46,8 +45,6 @@ def dashboard_view(request):
 
 
 class DepartmentViewSet(viewsets.ModelViewSet):
-    """部门资源增删改查接口。"""
-
     serializer_class = DepartmentSerializer
     search_fields = ["name", "code", "owner"]
     ordering_fields = ["id", "name", "created_at"]
@@ -59,8 +56,6 @@ class DepartmentViewSet(viewsets.ModelViewSet):
 
 
 class ClusterViewSet(viewsets.ModelViewSet):
-    """数据库集群资源增删改查接口。"""
-
     serializer_class = ClusterSerializer
     filterset_class = ClusterFilter
     search_fields = ["name", "code", "region"]
@@ -73,8 +68,6 @@ class ClusterViewSet(viewsets.ModelViewSet):
 
 
 class DatabaseInstanceViewSet(viewsets.ModelViewSet):
-    """数据库实例增删改查、TCP 端口可达探测及密码轮换管理接口。"""
-
     queryset = DatabaseInstance.objects.select_related("department", "cluster").order_by("id")
     serializer_class = DatabaseInstanceSerializer
     filterset_class = DatabaseInstanceFilter
@@ -152,8 +145,6 @@ class DatabaseInstanceViewSet(viewsets.ModelViewSet):
 
 
 class DailyInstanceStatViewSet(viewsets.ReadOnlyModelViewSet):
-    """按部门和集群维度查询每日数据库实例统计数据。"""
-
     queryset = DailyInstanceStat.objects.select_related("department", "cluster").order_by(
         "-stat_date",
         "department_id",

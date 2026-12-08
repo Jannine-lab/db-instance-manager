@@ -1,5 +1,4 @@
 def configure_sqlite_connection(sender, connection, **kwargs) -> None:
-    """Enable foreign keys and WAL mode for SQLite to support concurrent web + Celery access."""
     if connection.vendor != "sqlite":
         return
 

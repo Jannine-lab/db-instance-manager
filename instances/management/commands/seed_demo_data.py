@@ -175,17 +175,14 @@ class Command(BaseCommand):
             if created:
                 created_instances.append(inst)
 
-        # Generate initial encrypted rotation logs for newly created demo instances
         for inst in created_instances:
             rotate_instance_password(inst, trigger_source=PasswordRotationLog.TriggerSource.SCHEDULED)
 
-        # Probe the two localhost demo instances to populate realistic initial reachability snapshots
         for local_name in ("local-demo-mysql-primary", "infra-audit-mongo-staging"):
             inst = DatabaseInstance.objects.filter(name=local_name).first()
             if inst and inst.last_probed_at is None:
                 probe_instance(inst, timeout=0.5, persist=True)
 
-        # Populate today's and past 2 days' daily stats so date-switching in charts works immediately
         today = timezone.localdate()
         collect_daily_stats(stat_date=today)
 

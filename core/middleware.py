@@ -14,8 +14,6 @@ def _get_client_ip(request) -> str:
 
 
 class RequestTimingMiddleware:
-    """Measure end-to-end HTTP request duration, inject response header, and log timing metrics."""
-
     HEADER_NAME = "X-Request-Duration-Ms"
 
     def __init__(self, get_response):

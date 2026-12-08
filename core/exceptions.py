@@ -5,7 +5,6 @@ from rest_framework.views import exception_handler
 
 
 def custom_exception_handler(exc, context):
-    """Translate Django ProtectedError into a clean 409 Conflict API response."""
     if isinstance(exc, ProtectedError):
         return Response(
             {

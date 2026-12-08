@@ -2,7 +2,6 @@
   :root {
     color-scheme: light dark;
 
-    /* Spacing scale (4px base) */
     --ui-space-1: 4px;
     --ui-space-2: 8px;
     --ui-space-3: 12px;
@@ -11,23 +10,19 @@
     --ui-space-6: 24px;
     --ui-space-8: 32px;
 
-    /* Radii (nested proportion) */
     --ui-radius-sm: 7px;
     --ui-radius-md: 10px;
     --ui-radius-lg: 14px;
     --ui-radius-pill: 999px;
 
-    /* Typography */
     --ui-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
       "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
     --ui-font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-    /* Motion */
     --ui-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
     --ui-dur-fast: 130ms;
     --ui-dur-panel: 240ms;
 
-    /* Light Semantic Colors (WCAG 2.2 AA verified >= 4.5:1) */
     --ui-bg-canvas: #f5f6f8;
     --ui-surface-card: #ffffff;
     --ui-surface-subtle: #eef1f5;
@@ -68,7 +63,6 @@
     --ui-neutral-text: #475467;
     --ui-neutral-dot: #667085;
 
-    /* Chart categorical palette (distinct & accessible) */
     --chart-c1: #0058cc;
     --chart-c2: #168a4b;
     --chart-c3: #c97a00;
@@ -174,7 +168,6 @@
   .mono { font-family: var(--ui-font-mono); }
   .tabular { font-variant-numeric: tabular-nums; }
 
-  /* Skip link for keyboard users */
   .skip-link {
     position: absolute;
     top: -48px;
@@ -189,7 +182,6 @@
   }
   .skip-link:focus { top: var(--ui-space-3); }
 
-  /* Sticky Top Navigation (Control layer) */
   .topbar {
     position: sticky;
     top: 0;
@@ -244,7 +236,6 @@
     color: var(--ui-text-muted);
   }
 
-  /* Segmented Tab Bar */
   .tablist {
     display: inline-flex;
     align-items: center;
@@ -295,7 +286,6 @@
     gap: var(--ui-space-2);
   }
 
-  /* Timing Pill (Middleware live telemetry) */
   .timing-pill {
     appearance: none;
     border: 1px solid var(--ui-border-default);
@@ -328,7 +318,6 @@
 
   .timing-pill--slow .timing-pill__dot { background: var(--ui-warning-dot); }
 
-  /* Buttons */
   .btn {
     appearance: none;
     border: 1px solid var(--ui-border-default);
@@ -408,7 +397,6 @@
     padding: 0;
   }
 
-  /* Main Container */
   .main {
     max-width: 1400px;
     margin: 0 auto;
@@ -447,7 +435,6 @@
     flex-wrap: wrap;
   }
 
-  /* KPI Grid */
   .kpi-grid {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -491,7 +478,6 @@
     flex-wrap: wrap;
   }
 
-  /* Charts Grid */
   .charts-grid {
     display: grid;
     grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
@@ -521,7 +507,6 @@
     color: var(--ui-text-muted);
   }
 
-  /* Chart Visual Elements */
   .chart-stage {
     width: 100%;
     min-height: 250px;
@@ -611,7 +596,6 @@
     color: var(--ui-text-secondary);
   }
 
-  /* Filters & Inputs */
   .toolbar {
     display: flex;
     align-items: center;
@@ -657,7 +641,6 @@
 
   .input--search { min-width: 220px; flex: 1; max-width: 300px; }
 
-  /* Tables */
   .table-card { padding: 0; overflow: hidden; }
   .table-card__header {
     padding: var(--ui-space-4) var(--ui-space-5);
@@ -741,7 +724,6 @@
     font-size: 12px;
   }
 
-  /* Semantic Badges (Icon/Dot + Text, never color-only) */
   .badge {
     display: inline-flex;
     align-items: center;
@@ -779,7 +761,6 @@
     letter-spacing: 0.02em;
   }
 
-  /* Topology Dual Column */
   .topology-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -787,7 +768,6 @@
     align-items: start;
   }
 
-  /* Empty & Error States */
   .state-box {
     padding: var(--ui-space-8) var(--ui-space-5);
     text-align: center;
@@ -805,7 +785,6 @@
     color: var(--ui-text-muted);
   }
 
-  /* Modal Dialog */
   dialog.modal {
     border: 1px solid var(--ui-border-default);
     border-radius: var(--ui-radius-lg);
@@ -888,7 +867,6 @@
     margin-bottom: var(--ui-space-4);
   }
 
-  /* Side Drawer (Rotation Logs & Middleware Timing Inspector) */
   .drawer-backdrop {
     position: fixed;
     inset: 0;
@@ -941,7 +919,6 @@
     flex: 1;
   }
 
-  /* Toast Stack */
   .toast-stack {
     position: fixed;
     right: var(--ui-space-5);
@@ -974,7 +951,6 @@
   .toast__title { font-weight: 650; margin-bottom: 2px; }
   .toast__msg { color: var(--ui-text-secondary); word-break: break-word; }
 
-  /* Inline spinner */
   .spinner {
     width: 14px;
     height: 14px;
@@ -989,7 +965,6 @@
     to { transform: rotate(360deg); }
   }
 
-  /* Responsive Breakpoints */
   @media (max-width: 1080px) {
     .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .charts-grid { grid-template-columns: 1fr; }

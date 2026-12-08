@@ -6,7 +6,6 @@ from instances.models import Cluster, DatabaseInstance, Department
 
 @pytest.mark.django_db
 def test_department_crud_and_protected_delete(api_client, cluster: Cluster):
-    # Create
     create_resp = api_client.post(
         "/api/v1/departments/",
         {"name": "支付业务部", "code": "payment", "owner": "李四", "description": "支付核心团队"},
@@ -16,7 +15,6 @@ def test_department_crud_and_protected_delete(api_client, cluster: Cluster):
     dept_id = create_resp.data["id"]
     assert create_resp.data["instance_count"] == 0
 
-    # Retrieve & List
     get_resp = api_client.get(f"/api/v1/departments/{dept_id}/")
     assert get_resp.status_code == status.HTTP_200_OK
     assert get_resp.data["code"] == "payment"
@@ -25,7 +23,6 @@ def test_department_crud_and_protected_delete(api_client, cluster: Cluster):
     assert list_resp.status_code == status.HTTP_200_OK
     assert list_resp.data["count"] == 1
 
-    # Update
     patch_resp = api_client.patch(
         f"/api/v1/departments/{dept_id}/",
         {"owner": "王五"},
@@ -34,7 +31,6 @@ def test_department_crud_and_protected_delete(api_client, cluster: Cluster):
     assert patch_resp.status_code == status.HTTP_200_OK
     assert patch_resp.data["owner"] == "王五"
 
-    # Attach an instance -> DELETE should return 409 Conflict
     inst = DatabaseInstance.objects.create(
         name="pay-mysql-01",
         engine=DatabaseInstance.Engine.MYSQL,
@@ -49,7 +45,6 @@ def test_department_crud_and_protected_delete(api_client, cluster: Cluster):
     assert blocked_delete.status_code == status.HTTP_409_CONFLICT
     assert blocked_delete.data["code"] == "resource_in_use"
 
-    # Delete instance first -> department DELETE succeeds
     inst.delete()
     ok_delete = api_client.delete(f"/api/v1/departments/{dept_id}/")
     assert ok_delete.status_code == status.HTTP_204_NO_CONTENT
@@ -92,7 +87,6 @@ def test_instance_crud_hides_password_and_preserves_on_partial_update(
     department: Department,
     cluster: Cluster,
 ):
-    # Creating without password must fail validation
     missing_pwd = api_client.post(
         "/api/v1/instances/",
         {
@@ -109,7 +103,6 @@ def test_instance_crud_hides_password_and_preserves_on_partial_update(
     assert missing_pwd.status_code == status.HTTP_400_BAD_REQUEST
     assert "password" in missing_pwd.data
 
-    # Create with password
     create_resp = api_client.post(
         "/api/v1/instances/",
         {
@@ -133,13 +126,11 @@ def test_instance_crud_hides_password_and_preserves_on_partial_update(
     assert create_resp.data["cluster_name"] == cluster.name
     instance_id = create_resp.data["id"]
 
-    # List & Filter
     list_resp = api_client.get(f"/api/v1/instances/?engine=postgresql&department={department.id}")
     assert list_resp.status_code == status.HTTP_200_OK
     assert list_resp.data["count"] == 1
     assert "password" not in list_resp.data["results"][0]
 
-    # PATCH without password keeps existing password intact
     patch_resp = api_client.patch(
         f"/api/v1/instances/{instance_id}/",
         {"status": "maintenance"},
@@ -149,7 +140,6 @@ def test_instance_crud_hides_password_and_preserves_on_partial_update(
     assert patch_resp.data["status"] == "maintenance"
     assert DatabaseInstance.objects.get(pk=instance_id).password == "SuperSecret#Password"
 
-    # PUT without password preserves password; PUT with password updates it encrypted
     put_keep_resp = api_client.put(
         f"/api/v1/instances/{instance_id}/",
         {
@@ -169,7 +159,6 @@ def test_instance_crud_hides_password_and_preserves_on_partial_update(
     assert put_keep_resp.data["role"] == "replica"
     assert DatabaseInstance.objects.get(pk=instance_id).password == "SuperSecret#Password"
 
-    # Delete
     del_resp = api_client.delete(f"/api/v1/instances/{instance_id}/")
     assert del_resp.status_code == status.HTTP_204_NO_CONTENT
     assert not DatabaseInstance.objects.filter(pk=instance_id).exists()
@@ -194,7 +183,6 @@ def test_instance_list_avoids_n_plus_one_queries(
             password=f"Pwd#{idx}Secret123",
         )
 
-    # 1 COUNT(*) for pagination + 1 JOINed SELECT via select_related("department", "cluster")
     with django_assert_num_queries(2):
         resp = api_client.get("/api/v1/instances/")
 

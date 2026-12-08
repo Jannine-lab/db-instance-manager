@@ -6,8 +6,6 @@ from core.models import TimestampedModel
 
 
 class Department(TimestampedModel):
-    """Enterprise department owning database instances."""
-
     name = models.CharField("部门名称", max_length=100, unique=True)
     code = models.CharField("部门编码", max_length=50, unique=True)
     owner = models.CharField("负责人", max_length=100, blank=True, default="")
@@ -23,8 +21,6 @@ class Department(TimestampedModel):
 
 
 class Cluster(TimestampedModel):
-    """Logical or physical database cluster hosting instances."""
-
     class Environment(models.TextChoices):
         DEV = "dev", "开发环境"
         STAGING = "staging", "预发环境"
@@ -51,8 +47,6 @@ class Cluster(TimestampedModel):
 
 
 class DatabaseInstance(TimestampedModel):
-    """Managed internal database instance with encrypted credentials and probe snapshot."""
-
     class Engine(models.TextChoices):
         MYSQL = "mysql", "MySQL"
         POSTGRESQL = "postgresql", "PostgreSQL"
@@ -141,8 +135,6 @@ class DatabaseInstance(TimestampedModel):
 
 
 class PasswordRotationLog(models.Model):
-    """Audit log recording each password rotation with an encrypted credential snapshot."""
-
     class TriggerSource(models.TextChoices):
         SCHEDULED = "scheduled", "定时轮换"
         MANUAL = "manual", "手动轮换"
@@ -184,8 +176,6 @@ class PasswordRotationLog(models.Model):
 
 
 class DailyInstanceStat(TimestampedModel):
-    """Daily aggregated database instance counts by department and cluster."""
-
     stat_date = models.DateField("统计日期", db_index=True)
     department = models.ForeignKey(
         Department,

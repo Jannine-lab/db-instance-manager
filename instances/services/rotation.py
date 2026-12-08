@@ -11,12 +11,10 @@ from instances.models import DatabaseInstance, PasswordRotationLog
 
 logger = logging.getLogger("instances.rotation")
 
-# Strong yet DSN/shell-friendly punctuation set (avoids quotes, whitespace, '@', ':', '/', '?').
 SAFE_SPECIAL_CHARS = "!^*_-+="
 
 
 def generate_strong_password(length: int | None = None) -> str:
-    """Generate a cryptographically secure random password with guaranteed character diversity."""
     target_length = int(length or getattr(settings, "PASSWORD_ROTATION_LENGTH", 24))
     if target_length < 12:
         raise ValueError("Password length must be at least 12 characters.")
@@ -41,18 +39,10 @@ def generate_strong_password(length: int | None = None) -> str:
 
 
 class CredentialApplier(Protocol):
-    """Extension hook for propagating rotated passwords to real database engines."""
-
     def apply_password(self, instance: DatabaseInstance, new_password: str) -> None: ...
 
 
 class LocalRecordCredentialApplier:
-    """Default applier that records password rotation locally without requiring live DB admin access.
-
-    In production, replace or dispatch by `instance.engine` to execute engine-specific
-    ALTER USER / SET PASSWORD statements before committing the new secret.
-    """
-
     def apply_password(self, instance: DatabaseInstance, new_password: str) -> None:
         logger.debug(
             "Prepared rotated credential for instance=%s (%s:%s, user=%s)",
@@ -68,7 +58,6 @@ def rotate_instance_password(
     trigger_source: str = PasswordRotationLog.TriggerSource.SCHEDULED,
     applier: CredentialApplier | None = None,
 ) -> PasswordRotationLog:
-    """Rotate a single database instance's password and persist an encrypted audit log."""
     active_applier = applier or LocalRecordCredentialApplier()
     new_password = generate_strong_password()
 
@@ -114,7 +103,6 @@ def rotate_all_passwords(
     trigger_source: str = PasswordRotationLog.TriggerSource.SCHEDULED,
     applier: CredentialApplier | None = None,
 ) -> dict:
-    """Rotate passwords for every managed database instance with per-instance fault isolation."""
     instances = list(DatabaseInstance.objects.order_by("id"))
     succeeded = 0
     failed_ids: list[int] = []

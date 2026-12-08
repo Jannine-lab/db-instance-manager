@@ -58,7 +58,6 @@
     "var(--chart-c6)",
   ];
 
-  // -------------------- Utilities --------------------
   function esc(val) {
     return String(val ?? "")
       .replace(/&/g, "&amp;")
@@ -114,7 +113,6 @@
     window.setTimeout(dismiss, type === "error" ? 6500 : 4200);
   }
 
-  // -------------------- API Client + Middleware Timing Telemetry --------------------
   async function apiFetch(url, options = {}) {
     const method = (options.method || "GET").toUpperCase();
     const headers = Object.assign({ Accept: "application/json" }, options.headers || {});
@@ -235,7 +233,6 @@
       return;
     }
 
-    // Sparkline SVG (chronological left -> right)
     const sample = state.timings.slice(0, 20).reverse();
     const maxVal = Math.max(...sample.map((s) => s.durationMs), 10);
     const width = 420;
@@ -299,7 +296,6 @@
     `;
   }
 
-  // -------------------- Data Loading --------------------
   async function loadAllData() {
     try {
       const [departments, clusters, instances, stats] = await Promise.all([
@@ -357,7 +353,6 @@
       : `<option value="">请先创建集群</option>`;
   }
 
-  // -------------------- Rendering --------------------
   function renderAll() {
     document.getElementById("nav-instance-count").textContent = String(state.instances.length);
     renderOverviewKpis();
@@ -424,7 +419,6 @@
       return;
     }
 
-    // If "全部日期" is selected, aggregate by (department_name, cluster_name) using latest date per group
     const effectiveDate = state.selectedStatDate || rows[0].stat_date;
     const chartRows = state.selectedStatDate
       ? rows
@@ -440,7 +434,6 @@
     const plotW = chartW - labelW - valueW;
     const svgH = Math.max(140, chartRows.length * rowH + 34);
 
-    // Axis ticks (clean integer ticks)
     const tickStep = Math.max(1, Math.ceil(maxCount / 4));
     const ticks = [];
     for (let t = 0; t <= maxCount; t += tickStep) ticks.push(t);
@@ -549,7 +542,6 @@
       <ul class="legend-list">${legendHtml}</ul>
     `;
 
-    // Status stacked bar
     const statuses = ["active", "maintenance", "offline"].map((key) => ({
       key,
       ...STATUS_META[key],
@@ -749,7 +741,6 @@
     }
   }
 
-  // -------------------- Actions: Probe, Rotate, Collect Stats --------------------
   async function handleProbeInstance(instanceId) {
     state.probingIds.add(instanceId);
     renderInstancesTable();
@@ -831,7 +822,6 @@
     }
   }
 
-  // -------------------- Drawers --------------------
   function openDrawer(drawerId, triggerEl) {
     closeActiveDrawer(false);
     state.activeDrawerId = drawerId;
@@ -910,7 +900,6 @@
     }
   }
 
-  // -------------------- Modals: Instance / Dept / Cluster / Delete --------------------
   function openInstanceModal(instance = null) {
     const modal = document.getElementById("modal-instance");
     const form = document.getElementById("form-instance");
@@ -1000,7 +989,6 @@
     modal.showModal();
   }
 
-  // -------------------- Tab & Theme Switching --------------------
   function switchTab(tabName) {
     state.activeTab = tabName;
     document.querySelectorAll(".tab").forEach((btn) => {
@@ -1023,9 +1011,7 @@
       : `<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>`;
   }
 
-  // -------------------- Event Listeners --------------------
   function bindEvents() {
-    // Tabs + keyboard navigation
     const tabs = Array.from(document.querySelectorAll(".tab"));
     tabs.forEach((btn, idx) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
@@ -1039,7 +1025,6 @@
       });
     });
 
-    // Theme toggle
     updateThemeIcon();
     document.getElementById("btn-theme-toggle").addEventListener("click", () => {
       const cur = document.documentElement.getAttribute("data-theme");
@@ -1049,13 +1034,11 @@
       updateThemeIcon();
     });
 
-    // Timing drawer
     document.getElementById("btn-timing-drawer").addEventListener("click", (e) => {
       openDrawer("drawer-timing", e.currentTarget);
       renderTimingDrawerContent();
     });
 
-    // Close drawers
     document.getElementById("drawer-backdrop").addEventListener("click", () => closeActiveDrawer(true));
     document.querySelectorAll("[data-close-drawer]").forEach((btn) =>
       btn.addEventListener("click", () => closeActiveDrawer(true))
@@ -1066,7 +1049,6 @@
       }
     });
 
-    // Close modals
     document.querySelectorAll("[data-close-modal]").forEach((btn) =>
       btn.addEventListener("click", () => {
         const dlg = btn.closest("dialog");
@@ -1074,7 +1056,6 @@
       })
     );
 
-    // Overview controls
     document.getElementById("stats-date-select").addEventListener("change", (e) => {
       state.selectedStatDate = e.target.value;
       renderDeptClusterChart();
@@ -1086,7 +1067,6 @@
       showToast("数据已刷新", "已同步最新数据库实例、拓扑与统计数据。", "success");
     });
 
-    // Filters
     const bindFilter = (id, key) => {
       document.getElementById(id).addEventListener("input", (e) => {
         state.filters[key] = e.target.value;
@@ -1112,19 +1092,16 @@
       renderInstancesTable();
     });
 
-    // New buttons
     document.getElementById("btn-new-instance").addEventListener("click", () => openInstanceModal(null));
     document.getElementById("btn-new-dept").addEventListener("click", () => openDeptModal(null));
     document.getElementById("btn-new-cluster").addEventListener("click", () => openClusterModal(null));
 
-    // Drawer rotate now button
     document.getElementById("btn-drawer-rotate-now").addEventListener("click", () => {
       if (state.activeRotationInstanceId) {
         handleRotatePassword(state.activeRotationInstanceId);
       }
     });
 
-    // Delegated table row actions
     document.getElementById("main-content").addEventListener("click", (e) => {
       const btn = e.target.closest("[data-action]");
       if (!btn) return;
@@ -1142,7 +1119,6 @@
       else if (action === "delete-cluster") openDeleteConfirm("cluster", state.clusters.find((c) => c.id === id));
     });
 
-    // Form submit: Instance
     document.getElementById("form-instance").addEventListener("submit", async (e) => {
       e.preventDefault();
       const form = e.currentTarget;
@@ -1186,7 +1162,6 @@
       }
     });
 
-    // Form submit: Department
     document.getElementById("form-department").addEventListener("submit", async (e) => {
       e.preventDefault();
       const form = e.currentTarget;
@@ -1221,7 +1196,6 @@
       }
     });
 
-    // Form submit: Cluster
     document.getElementById("form-cluster").addEventListener("submit", async (e) => {
       e.preventDefault();
       const form = e.currentTarget;
@@ -1257,7 +1231,6 @@
       }
     });
 
-    // Confirm Delete
     document.getElementById("btn-confirm-delete").addEventListener("click", async () => {
       if (!state.pendingDelete) return;
       const { type, id, name } = state.pendingDelete;
@@ -1286,7 +1259,6 @@
     });
   }
 
-  // -------------------- Init --------------------
   bindEvents();
   const initialHash = window.location.hash.replace("#", "");
   if (["overview", "instances", "topology"].includes(initialHash)) {

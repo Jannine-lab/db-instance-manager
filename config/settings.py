@@ -12,7 +12,6 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 def _load_dotenv(env_path: Path) -> None:
-    """Load simple KEY=VALUE entries from a local .env file without overwriting OS env."""
     if not env_path.is_file():
         return
     for raw_line in env_path.read_text(encoding="utf-8").splitlines():
@@ -50,7 +49,6 @@ SECRET_KEY = os.environ.get(
 DEBUG = _env_bool("DJANGO_DEBUG", default=True)
 ALLOWED_HOSTS = _env_list("DJANGO_ALLOWED_HOSTS", ["localhost", "127.0.0.1", "0.0.0.0", "testserver"])
 
-# Symmetric encryption keys for EncryptedTextField (Fernet / MultiFernet).
 _PLACEHOLDER_KEYS = {"", "change-me-generate-a-valid-fernet-key-before-running"}
 _raw_encryption_keys = [
     k for k in _env_list("FIELD_ENCRYPTION_KEYS", []) if k not in _PLACEHOLDER_KEYS
@@ -58,7 +56,6 @@ _raw_encryption_keys = [
 if _raw_encryption_keys:
     FIELD_ENCRYPTION_KEYS = _raw_encryption_keys
 elif DEBUG:
-    # Deterministic dev-only Fernet key derived from SECRET_KEY so local/test runs work out-of-the-box.
     _derived = base64.urlsafe_b64encode(hashlib.sha256(SECRET_KEY.encode("utf-8")).digest()).decode("ascii")
     FIELD_ENCRYPTION_KEYS = [_derived]
     warnings.warn(
@@ -79,17 +76,14 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
-    # Third-party
     "rest_framework",
     "django_filters",
     "drf_spectacular",
-    # Project apps
     "core.apps.CoreConfig",
     "instances.apps.InstancesConfig",
 ]
 
 MIDDLEWARE = [
-    # Placed first to measure full end-to-end request duration across all downstream middlewares and views.
     "core.middleware.RequestTimingMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -121,7 +115,6 @@ TEMPLATES = [
 WSGI_APPLICATION = "config.wsgi.application"
 ASGI_APPLICATION = "config.asgi.application"
 
-# Database (SQLite by default; WAL mode & busy_timeout enabled via core.signals)
 _sqlite_path = Path(os.environ.get("SQLITE_DB_PATH", str(BASE_DIR / "data" / "db.sqlite3")))
 if not _sqlite_path.is_absolute():
     _sqlite_path = BASE_DIR / _sqlite_path
@@ -154,7 +147,6 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-# Django REST Framework
 REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_FILTER_BACKENDS": [
@@ -177,7 +169,6 @@ SPECTACULAR_SETTINGS = {
     "SERVE_INCLUDE_SCHEMA": False,
 }
 
-# Celery Configuration
 CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL", "redis://localhost:6379/0")
 CELERY_RESULT_BACKEND = os.environ.get("CELERY_RESULT_BACKEND", "redis://localhost:6379/1")
 CELERY_TIMEZONE = TIME_ZONE
@@ -201,7 +192,6 @@ CELERY_BEAT_SCHEDULE = {
     },
 }
 
-# Domain-specific settings
 TCP_PROBE_DEFAULT_TIMEOUT = float(os.environ.get("TCP_PROBE_DEFAULT_TIMEOUT", "3.0"))
 TCP_PROBE_MAX_TIMEOUT = float(os.environ.get("TCP_PROBE_MAX_TIMEOUT", "10.0"))
 PASSWORD_ROTATION_LENGTH = int(os.environ.get("PASSWORD_ROTATION_LENGTH", "24"))

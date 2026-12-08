@@ -38,7 +38,6 @@ class DatabaseInstanceAdmin(admin.ModelAdmin):
     )
     list_filter = ("engine", "status", "role", "department", "cluster")
     search_fields = ("name", "host", "username")
-    # Never display decrypted passwords in Django Admin list/detail pages.
     exclude = ("password",)
     readonly_fields = (
         "password_rotated_at",

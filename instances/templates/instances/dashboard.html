@@ -84,7 +84,6 @@
   </header>
 
   <main id="main-content" class="main">
-    <!-- ==================== Panel 1: Overview & Stats ==================== -->
     <section id="panel-overview" class="view-panel" role="tabpanel" aria-labelledby="tab-overview">
       <div class="section-header">
         <div>
@@ -204,7 +203,6 @@
       </article>
     </section>
 
-    <!-- ==================== Panel 2: Database Instances ==================== -->
     <section id="panel-instances" class="view-panel" role="tabpanel" aria-labelledby="tab-instances" hidden>
       <div class="section-header">
         <div>
@@ -281,7 +279,6 @@
       </article>
     </section>
 
-    <!-- ==================== Panel 3: Departments & Clusters ==================== -->
     <section id="panel-topology" class="view-panel" role="tabpanel" aria-labelledby="tab-topology" hidden>
       <div class="section-header">
         <div>
@@ -348,7 +345,6 @@
     </section>
   </main>
 
-  <!-- ==================== Modal: Instance Create/Edit ==================== -->
   <dialog id="modal-instance" class="modal" aria-labelledby="modal-instance-title">
     <div class="modal__header">
       <h2 class="modal__title" id="modal-instance-title">新增数据库实例</h2>
@@ -438,7 +434,6 @@
     </form>
   </dialog>
 
-  <!-- ==================== Modal: Department Create/Edit ==================== -->
   <dialog id="modal-department" class="modal" aria-labelledby="modal-dept-title">
     <div class="modal__header">
       <h2 class="modal__title" id="modal-dept-title">新增部门</h2>
@@ -474,7 +469,6 @@
     </form>
   </dialog>
 
-  <!-- ==================== Modal: Cluster Create/Edit ==================== -->
   <dialog id="modal-cluster" class="modal" aria-labelledby="modal-cluster-title">
     <div class="modal__header">
       <h2 class="modal__title" id="modal-cluster-title">新增集群</h2>
@@ -518,7 +512,6 @@
     </form>
   </dialog>
 
-  <!-- ==================== Modal: Destructive Delete Confirmation ==================== -->
   <dialog id="modal-confirm-delete" class="modal" aria-labelledby="confirm-delete-title">
     <div class="modal__header">
       <h2 class="modal__title" id="confirm-delete-title">确认删除</h2>
@@ -534,10 +527,8 @@
     </div>
   </dialog>
 
-  <!-- ==================== Side Drawer Backdrop ==================== -->
   <div id="drawer-backdrop" class="drawer-backdrop" data-open="false" aria-hidden="true"></div>
 
-  <!-- ==================== Side Drawer: Password Rotation Audit Logs ==================== -->
   <aside id="drawer-rotation-logs" class="drawer" data-open="false" aria-hidden="true" inert role="dialog" aria-modal="true" aria-labelledby="drawer-rotation-title">
     <div class="drawer__header">
       <div>
@@ -557,7 +548,6 @@
     </div>
   </aside>
 
-  <!-- ==================== Side Drawer: Request Timing Middleware Telemetry ==================== -->
   <aside id="drawer-timing" class="drawer" data-open="false" aria-hidden="true" inert role="dialog" aria-modal="true" aria-labelledby="drawer-timing-title">
     <div class="drawer__header">
       <div>
@@ -594,7 +584,6 @@
     </div>
   </aside>
 
-  <!-- ==================== Toast Notifications ==================== -->
   <div id="toast-stack" class="toast-stack" role="status" aria-live="polite"></div>
 
   {% include "instances/partials/_scripts.html" %}

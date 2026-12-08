@@ -11,7 +11,6 @@ logger = logging.getLogger("instances.statistics")
 
 
 def collect_daily_stats(stat_date: date | None = None) -> dict:
-    """Aggregate instance counts by (department, cluster) and idempotently persist daily stats."""
     target_date = stat_date or timezone.localdate()
 
     aggregated_rows = list(
@@ -45,7 +44,6 @@ def collect_daily_stats(stat_date: date | None = None) -> dict:
             seen_pairs.add((dept_id, cluster_id))
             total_instances += instance_count
 
-        # Remove stale dimension combinations for the same date when re-running after deletions/moves.
         existing_for_date = DailyInstanceStat.objects.filter(stat_date=target_date).values_list(
             "id", "department_id", "cluster_id"
         )

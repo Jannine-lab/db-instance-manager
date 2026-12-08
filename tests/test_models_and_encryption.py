@@ -65,14 +65,12 @@ def test_multifernet_key_rotation(settings, department: Department, cluster: Clu
         )
         old_raw = cursor.fetchone()[0]
 
-    # Introduce new primary key while keeping old key for decryption.
     settings.FIELD_ENCRYPTION_KEYS = [new_key, old_key]
     assert DatabaseInstance.objects.get(pk=instance.pk).password == "RotateMyKey#2026"
 
     rotated_raw = rotate_ciphertext(old_raw)
     assert rotated_raw != old_raw
 
-    # Retire old key; rotated token still decrypts with new_key alone.
     settings.FIELD_ENCRYPTION_KEYS = [new_key]
     assert decrypt_text(rotated_raw) == "RotateMyKey#2026"
 

@@ -8,7 +8,6 @@ from instances.views import dashboard_view
 
 
 def health_check(_request):
-    """Lightweight liveness/readiness endpoint verifying database connectivity."""
     with connection.cursor() as cursor:
         cursor.execute("SELECT 1")
     return JsonResponse({"status": "ok"})

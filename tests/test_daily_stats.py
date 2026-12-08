@@ -21,7 +21,6 @@ def test_daily_stats_aggregation_and_idempotency(department: Department, cluster
     dept_b = Department.objects.create(name="风控部", code="risk")
     cluster_b = Cluster.objects.create(name="华南备集群", code="mysql-prod-sz-01")
 
-    # (department, cluster): 2 instances (1 active, 1 maintenance)
     inst1 = DatabaseInstance.objects.create(
         name="stat-db-1",
         engine=DatabaseInstance.Engine.MYSQL,
@@ -44,7 +43,6 @@ def test_daily_stats_aggregation_and_idempotency(department: Department, cluster
         username="u2",
         password="SecretPassword!2",
     )
-    # (dept_b, cluster_b): 1 active instance
     inst3 = DatabaseInstance.objects.create(
         name="stat-db-3",
         engine=DatabaseInstance.Engine.POSTGRESQL,
@@ -65,7 +63,6 @@ def test_daily_stats_aggregation_and_idempotency(department: Department, cluster
         "stale_deleted": 0,
     }
 
-    # Re-run for the exact same date -> idempotent, zero duplicate rows
     second_run = collect_daily_instance_stats.delay("2026-12-08").get()
     assert second_run["groups_recorded"] == 2
     assert DailyInstanceStat.objects.filter(stat_date=date(2026, 12, 8)).count() == 2
@@ -78,7 +75,6 @@ def test_daily_stats_aggregation_and_idempotency(department: Department, cluster
     assert row_a.instance_count == 2
     assert row_a.active_count == 1
 
-    # Delete inst3 & inst1 and re-run same day -> stale group removed, counts refreshed cleanly
     inst3.delete()
     inst1.delete()
     third_run = collect_daily_instance_stats.delay("2026-12-08").get()

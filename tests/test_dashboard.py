@@ -39,7 +39,6 @@ def test_seed_demo_data_command_is_idempotent():
     assert log_count == inst_count
     assert stat_count >= 5
 
-    # Second invocation must not duplicate records
     call_command("seed_demo_data", local_port=65530)
     assert Department.objects.count() == dept_count
     assert Cluster.objects.count() == cluster_count

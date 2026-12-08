@@ -23,7 +23,6 @@ class TcpProbeResult:
 
 
 def probe_tcp_port(host: str, port: int, timeout: float | None = None) -> TcpProbeResult:
-    """Attempt a TCP handshake against host:port within bounded timeout."""
     default_timeout = float(getattr(settings, "TCP_PROBE_DEFAULT_TIMEOUT", 3.0))
     max_timeout = float(getattr(settings, "TCP_PROBE_MAX_TIMEOUT", 10.0))
     effective_timeout = default_timeout if timeout is None else float(timeout)
@@ -72,7 +71,6 @@ def probe_instance(
     timeout: float | None = None,
     persist: bool = True,
 ) -> TcpProbeResult:
-    """Probe a managed DatabaseInstance and optionally persist its latest probe snapshot."""
     result = probe_tcp_port(instance.host, instance.port, timeout=timeout)
     if persist:
         instance.last_probe_reachable = result.reachable
